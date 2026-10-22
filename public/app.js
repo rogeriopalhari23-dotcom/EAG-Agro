@@ -3790,6 +3790,11 @@ function peoplePanel(companyId) {
             text("small", `Por que: ${p.relevance}`),
             p.purchaseEvidence ? el("small", {}, `Indício de responsabilidade de compra (não confirma): ${p.purchaseEvidence.note} · `, el("a", { href: p.purchaseEvidence.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte")) : null,
             el("small", {}, `Fonte: ${p.source.label} (verificado em ${p.source.verifiedAt.slice(0, 10)}) · `, el("a", { href: p.source.url, target: "_blank", rel: "noopener noreferrer" }, "abrir fonte")),
+            p.employerNote ? text("small", p.employerNote) : null,
+            p.status === "accepted"
+              ? text("small", p.products?.length ? `Produto: ${p.products.map((x) => `${x.label} (${x.authorityConfirmed ? "poder de compra confirmado" : "poder de compra a confirmar"})`).join(" · ")}` : "Produto: não informado — não conta como decisora de nenhum produto.")
+              : null,
+            p.linkedin ? el("small", {}, "LinkedIn (registro manual): ", el("a", { href: p.linkedin, target: "_blank", rel: "noopener noreferrer" }, "abrir perfil")) : null,
             p.email ? text("small", `E-mail: ${p.email.value} — ${p.email.note} Validação: ${p.email.validation === "valid" ? "validado" : "não validado"}.`) : text("small", "E-mail: não encontrado na fonte (não deduzir do domínio)."),
             p.phone ? text("small", `Telefone: ${p.phone.value} — ${p.phone.note}`) : null,
             p.dismissReason ? text("small", `Descartada: ${p.dismissReason}`) : null,
@@ -3798,11 +3803,12 @@ function peoplePanel(companyId) {
             ? el(
                 "div",
                 { class: "toolbar" },
-                button("Aceitar como contato", async () => {
-                  const x = await api(`/api/companies/${companyId}/people/${p.id}/accept`, "POST", {});
+                ...((sel) => [sel.node, button("Aceitar como contato", async () => {
+                  const chosen = sel.control.value;
+                  const x = await api(`/api/companies/${companyId}/people/${p.id}/accept`, "POST", chosen ? { productId: chosen } : {});
                   notice(`Contato criado${x.emailCopied ? " com o e-mail pessoal publicado (validação pendente)" : " sem e-mail"}. Verifique cargo e poder de compra antes da ficha.`);
                   await load();
-                }),
+                })])(acceptProduct()),
                 button("Descartar", async () => {
                   const reason = prompt("Motivo do descarte (ex.: não atua em compras, saiu da empresa):");
                   if (!reason) return;
@@ -3833,6 +3839,10 @@ function channelForm(companyId, done) {
     await done();
   });
   return form;
+}
+// Produto por que a pessoa responde, escolhido no aceite (opcional): a autoridade continua a confirmar por produto.
+function acceptProduct() {
+  return select("Produto por que responde", "acceptProduct", [["", "Não informado"], ...(state.products ?? []).map((p) => [p.id, p.display_name || p.variant_name])], "");
 }
 function personForm(companyId, done) {
   const f = (name, label, type = "text") => el("label", {}, label, el("input", { name, type }));

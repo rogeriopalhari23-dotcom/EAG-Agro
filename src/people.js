@@ -13,7 +13,7 @@ import { isSuppressed } from "./operations.js";
 import { validTimezone } from "./parameter-registry.js";
 import { impressumPeople, brasilApiCnpj, PEOPLE_REFRESH_DAYS } from "./adapters/people.js";
 import { AdapterError } from "./adapters/errors.js";
-import { productFor, productLinkStatement } from "./contact-products.js";
+import { productFor, productLinkStatement, productLinks } from "./contact-products.js";
 
 const MAX_PEOPLE = 3;
 const BATCH = 5;
@@ -231,10 +231,13 @@ export async function listPeople(env, actor, companyId, deps = {}) {
   const verifs = (
     await s(env, "SELECT v.contact_id,v.verification_type,v.status FROM contact_verifications v JOIN contacts ct ON ct.id=v.contact_id AND ct.tenant_id=v.tenant_id WHERE v.tenant_id=? AND ct.company_id=? ORDER BY v.verified_at,v.rowid", actor.tenant_id, c.id).all()
   ).results;
-  const authority = new Set((await s(env, latestAuthoritySql("ct.tenant_id=? AND ct.company_id=?"), actor.tenant_id, c.id).all()).results.map((v) => v.contact_id));
+  const authorityRows = (await s(env, latestAuthoritySql("ct.tenant_id=? AND ct.company_id=?"), actor.tenant_id, c.id).all()).results;
+  const authority = new Set(authorityRows.map((v) => v.contact_id));
+  const authorityFor = new Set(authorityRows.map((v) => `${v.contact_id}|${v.product_id}`));
   const confirmed = (cid, type) => { const last = verifs.filter((v) => v.contact_id === cid && v.verification_type === type).pop(); return last?.status === "confirmed"; };
   const contactRows = (await s(env, "SELECT * FROM contacts WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).all()).results;
   const contacts = new Map(contactRows.map((r) => [r.id, r]));
+  const links = await productLinks(env, actor.tenant_id, contactRows.filter((r) => r.contact_kind !== "company_channel").map((r) => r.id));
   // Destinatário aprovado = aprovação vigente na versão atual de alguma ficha (R18.3); aceitar contato não aprova nada.
   const approvedIds = new Set(
     (
@@ -266,6 +269,10 @@ export async function listPeople(env, actor, companyId, deps = {}) {
         note: r.email_scope === "personal" ? "E-mail pessoal publicado na fonte; entrega não validada." : r.email_scope === "registry" ? "E-mail do cadastro da Receita (costuma ser do contador) — não é da pessoa." : "Caixa geral da empresa — não é da pessoa." } : null,
       phone: phone ? { value: phone, source: r.phone_source_url, note: "Telefone publicado da empresa; não autoriza WhatsApp nem prova que atende a pessoa." } : null,
       dismissReason: r.dismiss_reason,
+      // Produto por que responde: autoridade vale só para o produto confirmado; sem vínculo, "produto não informado".
+      products: ct ? (links.get(ct.id) ?? []).map((l) => ({ productId: l.productId, label: l.label, role: l.role, authorityConfirmed: authorityFor.has(`${ct.id}|${l.productId}`) })) : [],
+      linkedin: ct?.linkedin_url_encrypted ? await decryptPii(ct.linkedin_url_encrypted, env) : linkedinProfile(r),
+      employerNote: `Vínculo com a empresa segundo a fonte de ${r.verified_at.slice(0, 10)}; não confirma que continua no cargo hoje.`,
     });
   }
   // Canais gerais publicados da empresa (não são pessoas): só servem à ficha de identificação do responsável.
@@ -286,7 +293,7 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       approvedRecipients: people.filter((p) => p.states.approval === "destinatário aprovado para abordagem").length + channels.filter((x) => x.approval === "destinatário aprovado para abordagem").length,
       emailsValidated: people.filter((p) => p.email?.validation === "valid").length,
     },
-    assisted: assistedLinks(c),
+    assisted: assistedLinks(c, { commodities: (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM demands WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity) }),
     notice: "Pessoa encontrada em fonte pública é contato a validar. Aceitar um contato não confirma poder de compra nem autoriza envio: cargo e poder de compra só valem com verificação registrada, e cada destinatário precisa de ficha aprovada. Nenhum e-mail é deduzido do domínio; telefone publicado não autoriza WhatsApp. LinkedIn só por consulta manual.",
   };
 }
@@ -295,6 +302,15 @@ async function candidateOf(env, actor, companyId, id) {
   const r = await s(env, "SELECT * FROM person_candidates WHERE tenant_id=? AND company_id=? AND id=?", actor.tenant_id, companyId, id).first();
   if (!r) fail(404, "person_not_found", "Pessoa não encontrada nesta empresa.");
   return r;
+}
+
+// Perfil público do LinkedIn registrado manualmente como fonte: preservado no contato (só o endereço, sem coleta).
+function linkedinProfile(r) {
+  if (r.source_kind !== "linkedin_manual") return null;
+  try {
+    const u = new URL(r.source_url);
+    return u.protocol === "https:" && /(^|.)linkedin.com$/.test(u.hostname) && u.pathname.startsWith("/in/") ? `https://www.linkedin.com${u.pathname}` : null;
+  } catch { return null; }
 }
 
 // POST /api/companies/:id/people/:pid/accept — vira contato (dados criptografados); e-mail só se for pessoal e publicado.
@@ -314,8 +330,9 @@ export async function acceptPerson(request, env, actor, rid, companyId, pid) {
     companyLock(env, actor, c),
     s(
       env,
-      "INSERT INTO contacts(id,tenant_id,company_id,full_name_encrypted,job_title_encrypted,email_encrypted,phone_encrypted,linkedin_url_encrypted,source_label,source_url,created_by,prospect_role,email_hash,email_validation) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?)",
+      "INSERT INTO contacts(id,tenant_id,company_id,full_name_encrypted,job_title_encrypted,email_encrypted,phone_encrypted,linkedin_url_encrypted,source_label,source_url,created_by,prospect_role,email_hash,email_validation) VALUES (?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
       cid, actor.tenant_id, c.id, r.name_encrypted, r.title_encrypted, email ? r.email_encrypted : null,
+      linkedinProfile(r) ? await encryptPii(linkedinProfile(r), env) : null,
       `${SOURCE_LABEL[r.source_kind]} — verificado em ${r.verified_at.slice(0, 10)}`, r.source_url, actor.id, role,
       email ? await identifierHash(env, actor.tenant_id, "email", email) : null, email ? "pending" : null,
     ),
