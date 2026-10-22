@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-10-22T19:14:18.366973+00:00",
+  "updatedAt": "2026-10-22T19:39:41.003Z",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -967,13 +967,15 @@
         "src/contact-authority.js",
         "src/decisors.js",
         "src/destinations.js",
-        "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md"
+        "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md",
+        "src/opportunity-stage.js",
+        "docs/implementation/revisao-2026-10-22/FERRAMENTAS-PAGAS.md"
       ],
-      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios.",
-      "validation": "tests/revisao-decisores.test.mjs; tests/cobertura-leituras.test.mjs; suíte completa e limitações em VALIDACAO.json",
-      "evidence": "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md",
-      "blockedBy": "Integração de busca web e aplicação completa do compliance dos anexos ainda não implementadas; revisão local sem publicação.",
-      "next": "Validar as correções no ambiente original; implementar busca web com cobertura medida e orçamento autorizado; depois integrar qualificação progressiva."
+      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios. Em 22/10: patch aplicado e conferido (25eb184); maturidade da oportunidade (c059edd); decisores por idioma, commodity, produto e LinkedIn preservado (fba0436); suíte 610 + 2 + 37; Edge 14/14 em prévia fictícia.",
+      "validation": "tests/revisao-decisores.test.mjs; tests/cobertura-leituras.test.mjs; tests/maturidade-oportunidade.test.mjs; tests/pesquisa-decisores-idiomas.test.mjs; tests/pessoas-produto-linkedin.test.mjs; suíte completa",
+      "evidence": "docs/implementation/EVIDENCIAS.md (2026-10-22, revisão do Codex aplicada)",
+      "blockedBy": "Busca web automática: decisão de fornecedor e gasto (FERRAMENTAS-PAGAS.md). Não publicado: publicar exige autorização própria. Limite de 'volume extraordinário' não decidido.",
+      "next": "Decidir a busca web (Brave Search API em amostra pequena com limite mensal, ou continuar só assistida); depois medir cobertura real de empresas e decisores numa amostra nacional e internacional sem contato."
     }
   ]
 }

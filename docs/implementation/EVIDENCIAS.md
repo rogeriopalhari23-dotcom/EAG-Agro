@@ -3906,3 +3906,33 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 **Reversão:**
 - código: `npx wrangler rollback a74acf8e-79ef-4e01-94b9-3f5ca3d21e60`, compatível (o código anterior ignora as tabelas da 0049; o alpha-2 novo só acrescenta destinos comprovados);
 - banco: nada a desfazer; restauração nunca automática.
+
+## 2026-10-22 — Revisão do Codex aplicada e conciliada; maturidade da oportunidade; decisores por idioma e produto (branch `revisao-compass-20261022`, não publicado)
+
+**Patch da revisão** (`Compass-Revisao-Inicial-20261022.zip`, base `843d321`):
+- SHA-256 de `alteracoes.patch` igual ao manifesto;
+- `git apply --check` limpo; nenhum commit posterior à base para conciliar;
+- revisão do código antes de aplicar: toda verificação pela API exige a demanda, então a regra "autoridade vigente por produto" não esconde confirmações já registradas pela tela; nenhum identificador sanitizado entrou no código;
+- os 7 testes novos falham no código anterior e passam com o patch;
+- commit `25eb184`.
+
+**Melhorias deste lote:**
+- `c059edd`: maturidade da oportunidade (procedimento de qualificação e checklists interno/externo). Fases 1, 2, 2 avançada e 3 no internacional; pré-qualificação e preço indicativo no Brasil. Perguntas só sobre o que falta, no idioma da política; documentos só na fase em que o procedimento os admite; lembrete do CRM da EAG sem bloqueio. Só leitura: nada é aprovado, gravado ou enviado.
+- `fba0436`: pesquisa assistida com termos de compras nos idiomas dos principais mercados e cargo de comprador por commodity. O aceite preserva o perfil do LinkedIn registrado manualmente, e a lista de pessoas mostra produto, poder de compra por produto e a data do vínculo segundo a fonte.
+- `revisao-2026-10-22/FERRAMENTAS-PAGAS.md`: avaliação com preços consultados em 22/10. Nada contratado.
+
+**Testes:** suíte completa 610 + 2 + 37, 0 falhas (era 589 + 2 + 37 antes do lote).
+
+**Edge** (prévia de DEMONSTRAÇÃO, commit `fba0436`, banco em memória, sem rede; empresa e pessoa fictícias criadas pela API da prévia): 14 de 14 verificações OK, sem erro de JavaScript.
+- fase 2 com perguntas em espanhol, sem repetir o Incoterm já informado;
+- LOI/KYC listados só para fase posterior;
+- link do LinkedIn assistido com cargos em espanhol;
+- aceite pela tela com escolha do produto: "poder de compra a confirmar" e perfil preservado;
+- largura de celular conferida.
+
+**Dados reais:** nenhuma consulta a produção, fontes externas, LinkedIn ou e-mail nesta etapa; não houve amostra real de fontes. Os anexos (procedimento, checklists, prompts e rodadas de junho/julho) foram lidos como método; nenhuma empresa ou contato deles foi importado nem tratado como atual.
+
+**Limitações:**
+- após aceitar uma pessoa, o resumo da empresa e a seção "Contatos" só se atualizam ao reabrir a empresa (comportamento anterior);
+- busca web automática depende de decisão de fornecedor e gasto (FERRAMENTAS-PAGAS.md);
+- o "volume extraordinário" do procedimento só é detectado pela unidade fora de tonelada e pelo comprador efetivo, porque não existe limite de volume decidido.
