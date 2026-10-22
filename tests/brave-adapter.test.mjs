@@ -53,8 +53,8 @@ test("português vai como pt-br (a API recusa 'pt'); perfil só conta quando o t
   await braveWebSearch({ q: "fábrica de ração milho", country: "BR", searchLang: "pt" }, { apiKey: "k", fetchImpl: reply(200, { web: { results: [] } }) });
   assert.equal(new URL(reply.last.url).searchParams.get("search_lang"), "pt-br");
   const p = (title, description = "") => ({ url: "https://www.linkedin.com/in/x", host: "linkedin.com", title, description });
-  assert.equal(profileCitesCompany(p("Fulano - Green Coffee Trader at Bernhard Rothfos"), "Rothfos"), true);
-  assert.equal(profileCitesCompany(p("Fulano - Outra Empresa", "Experiência: Rothfos"), "Rothfos"), false, "emprego anterior na descrição não conta");
-  assert.equal(profileCitesCompany({ ...p("Rothfos"), url: "https://www.linkedin.com/company/rothfos" }, "Rothfos"), false);
+  assert.equal(profileCitesCompany(p("Fulano - Green Coffee Trader at Kaffeehandel Beispiel"), "Beispiel"), true);
+  assert.equal(profileCitesCompany(p("Fulano - Outra Empresa", "Experiência: Beispiel"), "Beispiel"), false, "emprego anterior na descrição não conta");
+  assert.equal(profileCitesCompany({ ...p("Beispiel"), url: "https://www.linkedin.com/company/beispiel" }, "Beispiel"), false);
   assert.equal(classifyResult({ url: "https://www.mfrural.com.br/x", host: "mfrural.com.br" }), "directory");
 });
