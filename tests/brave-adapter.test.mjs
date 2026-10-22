@@ -1,7 +1,7 @@
 // Adaptador da Brave Search: estados distintos, sem rede (fetch simulado).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { braveWebSearch, classifyResult } from "../src/adapters/brave.js";
+import { braveWebSearch, classifyResult, profileCitesCompany } from "../src/adapters/brave.js";
 import { AdapterError } from "../src/adapters/errors.js";
 
 const reply = (status, body) => async (url, init) => {
@@ -47,4 +47,14 @@ test("classificação do domínio separa site corporativo, diretório, perfil e 
   assert.equal(c("https://es.wikipedia.org/wiki/Maíz"), "reference");
   assert.equal(c("https://www.mapa.gov.br/x"), "reference");
   assert.equal(c("https://www.torrefazione-esempio.it/"), "company_site");
+});
+
+test("português vai como pt-br (a API recusa 'pt'); perfil só conta quando o título cita a empresa", async () => {
+  await braveWebSearch({ q: "fábrica de ração milho", country: "BR", searchLang: "pt" }, { apiKey: "k", fetchImpl: reply(200, { web: { results: [] } }) });
+  assert.equal(new URL(reply.last.url).searchParams.get("search_lang"), "pt-br");
+  const p = (title, description = "") => ({ url: "https://www.linkedin.com/in/x", host: "linkedin.com", title, description });
+  assert.equal(profileCitesCompany(p("Fulano - Green Coffee Trader at Bernhard Rothfos"), "Rothfos"), true);
+  assert.equal(profileCitesCompany(p("Fulano - Outra Empresa", "Experiência: Rothfos"), "Rothfos"), false, "emprego anterior na descrição não conta");
+  assert.equal(profileCitesCompany({ ...p("Rothfos"), url: "https://www.linkedin.com/company/rothfos" }, "Rothfos"), false);
+  assert.equal(classifyResult({ url: "https://www.mfrural.com.br/x", host: "mfrural.com.br" }), "directory");
 });

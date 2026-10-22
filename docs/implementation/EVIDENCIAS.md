@@ -3936,3 +3936,15 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - após aceitar uma pessoa, o resumo da empresa e a seção "Contatos" só se atualizam ao reabrir a empresa (comportamento anterior);
 - busca web automática depende de decisão de fornecedor e gasto (FERRAMENTAS-PAGAS.md);
 - o "volume extraordinário" do procedimento só é detectado pela unidade fora de tonelada e pelo comprador efetivo, porque não existe limite de volume decidido.
+
+## 2026-10-22 — Amostra pequena da Brave Search API (decisão de Rogério)
+
+- Chave criada por Rogério e gravada em `.dev.vars.local`; conferida só a presença e o formato, sem exibir o valor.
+- 28 consultas, cerca de US$ 0,14, dentro do crédito mensal. Resultados brutos fora do Git, em `%LOCALAPPDATA%\eag-compass-amostra-brave\`.
+- Números e avaliação em `revisao-2026-10-22/AMOSTRA-BRAVE.md`:
+  - descoberta no idioma do país: cerca de metade dos domínios corporativos são compradores plausíveis;
+  - consultas em inglês ignoram o país;
+  - `pt` recusado (422), corrigido para `pt-br`;
+  - pessoas pela pesquisa por domínio: falso positivo; pelo nome exato da empresa, 3 + 2 perfis pertinentes em médias/grandes e nenhum na pequena.
+- Correções no adaptador e no roteiro, com regressões em `tests/brave-adapter.test.mjs`.
+- Nada cadastrado no Compass; nenhum contato; produção intocada.

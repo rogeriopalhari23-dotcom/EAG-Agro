@@ -11,7 +11,7 @@
 // Regras gerais (família de produto × idioma do país), não combinações isoladas. Nenhuma empresa da amostra é cadastrada.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { braveWebSearch, classifyResult } from "../src/adapters/brave.js";
+import { braveWebSearch, classifyResult, profileCitesCompany } from "../src/adapters/brave.js";
 
 const args = process.argv.slice(2);
 const DRY = args.includes("--ensaio");
@@ -51,7 +51,7 @@ const usageFile = join(DIR, "uso.json");
 const usage = () => { try { return JSON.parse(readFileSync(usageFile, "utf8")); } catch { return {}; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const plan = SAMPLE.map((s) => ({ ...s, discovery: [`${ACTIVITY[s.commodity][s.lang]} ${s.where}`.trim(), s.lang !== "en" && s.country !== "BR" && ACTIVITY[s.commodity].en ? ACTIVITY[s.commodity].en : null].filter(Boolean) }));
+const plan = SAMPLE.map((s) => ({ ...s, discovery: [`${ACTIVITY[s.commodity][s.lang]} ${s.where}`.trim()] }));
 if (DRY) {
   console.log(`ENSAIO — nenhuma chamada. Limite por execução: ${MAX}; mensal: ${MONTHLY_CAP}.`);
   for (const p of plan) console.log(`${p.commodity}/${p.country}: ${p.discovery.map((q) => JSON.stringify(q)).join(" · ")} + até 3 pesquisas de pessoas (site:linkedin.com/in) nos sites corporativos encontrados`);
@@ -86,15 +86,17 @@ for (const p of plan) {
       }
     } catch (e) { if (e.cap) { row.notRun++; continue; } row.queries++; row.failed++; raw.push({ pair: row.pair, kind: "discovery", q, state: "failed", error: e.message }); }
   }
-  // Pessoas: só nos domínios corporativos com sinal de commodity + compra/atividade (até 3), pelo nome do domínio.
+  // Pessoas: nos sites corporativos com sinal de commodity + compra/atividade (até 3), pelo nome da empresa no título do
+  // site (antes do separador). A amostra de 22/10 mostrou que o nome do domínio traz perfis de outras empresas.
   for (const host of [...row.withCommodityAndBuy].slice(0, 3)) {
-    const name = host.split(".")[0].replace(/-/g, " ");
+    const hit = raw.find((x) => x.pair === row.pair && x.kind === "discovery" && x.results?.some((y) => y.host === host))?.results.find((y) => y.host === host);
+    const name = (hit?.title.split(/\s[|–—-]\s|:|•/)[0] ?? host.split(".")[0]).trim().slice(0, 60);
     const q = `site:linkedin.com/in "${name}" (${ROLE_QUERY[p.lang]})`;
     try {
       const r = await search({ q, country: p.country, count: 10 });
       row.peopleQueries++;
       raw.push({ pair: row.pair, kind: "people", host, q, state: r.state, results: r.results });
-      for (const x of r.results.filter((y) => classifyResult(y) === "linkedin_profile")) { row.profiles++; if (ROLE_WORD.test(x.title)) row.profilesWithRole++; }
+      for (const x of r.results.filter((y) => profileCitesCompany(y, name))) { row.profiles++; if (ROLE_WORD.test(x.title)) row.profilesWithRole++; }
     } catch (e) { if (e.cap) { row.notRun++; continue; } row.peopleQueries++; row.failed++; raw.push({ pair: row.pair, kind: "people", host, q, state: "failed", error: e.message }); }
   }
   report.push({ ...row, companyDomains: row.companyDomains.size, withCommodityAndBuy: row.withCommodityAndBuy.size });
@@ -102,5 +104,5 @@ for (const p of plan) {
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 writeFileSync(join(DIR, `resultados-${stamp}.json`), JSON.stringify({ at: new Date().toISOString(), raw }, null, 1));
 console.log(`Consultas nesta execução: ${used} (mês: ${monthUsed()}/${MONTHLY_CAP}). Resultados brutos: ${join(DIR, `resultados-${stamp}.json`)}`);
-console.log("par | consultas | falhas | vazias | resultados | por tipo | domínios corporativos | com commodity+compra | pesquisas de pessoas | perfis | perfis com cargo de compras | não executadas (limite)");
+console.log("par | consultas | falhas | vazias | resultados | por tipo | domínios corporativos | com commodity+compra | pesquisas de pessoas | perfis que citam a empresa no título | desses, com cargo de compras | não executadas (limite)");
 for (const r of report) console.log([r.pair, r.queries, r.failed, r.empty, r.results, JSON.stringify(r.byKind), r.companyDomains, r.withCommodityAndBuy, r.peopleQueries, r.profiles, r.profilesWithRole, r.notRun].join(" | "));

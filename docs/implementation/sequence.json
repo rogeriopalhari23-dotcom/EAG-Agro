@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-10-22T19:39:41.003Z",
+  "updatedAt": "2026-10-22T20:03:37.513Z",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -969,13 +969,15 @@
         "src/destinations.js",
         "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md",
         "src/opportunity-stage.js",
-        "docs/implementation/revisao-2026-10-22/FERRAMENTAS-PAGAS.md"
+        "docs/implementation/revisao-2026-10-22/FERRAMENTAS-PAGAS.md",
+        "docs/implementation/revisao-2026-10-22/AMOSTRA-BRAVE.md",
+        "src/adapters/brave.js"
       ],
-      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios. Em 22/10: patch aplicado e conferido (25eb184); maturidade da oportunidade (c059edd); decisores por idioma, commodity, produto e LinkedIn preservado (fba0436); suíte 610 + 2 + 37; Edge 14/14 em prévia fictícia.",
+      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios. Em 22/10: patch aplicado e conferido (25eb184); maturidade da oportunidade (c059edd); decisores por idioma, commodity, produto e LinkedIn preservado (fba0436); suíte 610 + 2 + 37; Edge 14/14 em prévia fictícia. Amostra Brave (22/10, 28 consultas, dentro do crédito): descoberta no idioma do país com cerca de metade de compradores plausíveis; pessoas só pelo nome exato da empresa, em médias/grandes.",
       "validation": "tests/revisao-decisores.test.mjs; tests/cobertura-leituras.test.mjs; tests/maturidade-oportunidade.test.mjs; tests/pesquisa-decisores-idiomas.test.mjs; tests/pessoas-produto-linkedin.test.mjs; suíte completa",
       "evidence": "docs/implementation/EVIDENCIAS.md",
-      "blockedBy": "Busca web automática: decisão de fornecedor e gasto (FERRAMENTAS-PAGAS.md). Não publicado: publicar exige autorização própria. Limite de 'volume extraordinário' não decidido.",
-      "next": "Decidir a busca web (Brave Search API em amostra pequena com limite mensal, ou continuar só assistida); depois medir cobertura real de empresas e decisores numa amostra nacional e internacional sem contato."
+      "blockedBy": "Integração da Brave ao Worker: confirmar direito de guardar URL/título como fonte e autorizar o segredo e a publicação. Limite de volume extraordinário não decidido.",
+      "next": "Integrar a Brave como fonte complementar da descoberta (orçamento mensal, estados distintos, candidatas a validar) e a busca de perfis públicos pelo nome exato na tela de pessoas; rodar os mesmos 5 pares no motor gratuito para medir o ganho líquido."
     }
   ]
 }
