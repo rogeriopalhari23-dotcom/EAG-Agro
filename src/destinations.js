@@ -57,22 +57,34 @@ export async function productCoverage(env, { products, hsOf, months, countries, 
   const cur = (await s(env, "SELECT iso3,source,version_id,content_sha256 FROM trade_list_current").all()).results;
   const ptr = new Map(cur.map((c) => [`${c.iso3}|${c.source}`, c]));
   const st = (await s(env, "SELECT t.iso3,t.source,t.state,t.hs6_json,t.period_from,t.period_to FROM trade_country_summary t JOIN trade_list_current c ON c.iso3=t.iso3 AND c.source=t.source AND c.content_sha256=t.content_sha256 WHERE t.period_months=(CASE t.source WHEN 'mdic' THEN ? ELSE 0 END)", months).all()).results;
-  const sum = new Map(st.map((x) => [`${x.iso3}|${x.source}`, x]));
+  const sum = new Map(st.map((x) => [`${x.iso3}|${x.source}`, { ...x, hs6: parse(x.hs6_json, {}) }]));
   // Histórico (MDIC no período guardado mais longo; Comtrade em todos os anos guardados): registro antigo continua valendo.
   const hist = new Map((await s(env, "SELECT t.iso3,t.source,t.hs6_json,t.period_to FROM trade_country_summary t JOIN trade_list_current c ON c.iso3=t.iso3 AND c.source=t.source AND c.content_sha256=t.content_sha256 WHERE t.state='purchase_identified' AND ((t.source='mdic' AND t.period_months>? AND t.period_months<1000) OR (t.source='comtrade' AND t.period_months=?))", months, comtradeMinYear).all()).results.map((x) => [`${x.iso3}|${x.source}`, parse(x.hs6_json, {})]));
   // Sem ponteiro: situação mais recente do país na fonte (em geração, falha, sem código).
   const last = new Map();
   for (const r of (await s(env, "SELECT st.iso3,st.source,st.state,st.error,v.status vstatus FROM trade_list_status st JOIN trade_list_versions v ON v.id=st.version_id ORDER BY v.started_at").all()).results) last.set(`${r.iso3}|${r.source}`, r);
   const versions = new Map((await s(env, "SELECT id,kind,classification_json FROM trade_list_versions").all()).results.map((v) => [v.id, v]));
-  const chaptersOf = (vid) => new Set(parse(versions.get(vid)?.classification_json, {})?.chapters ?? []);
+  const chapters = new Map([...versions.values()].map((v) => [v.id, new Set(parse(v.classification_json, {})?.chapters ?? [])]));
+  const noChapters = new Set();
+  const chaptersOf = (vid) => chapters.get(vid) ?? noChapters;
   // Blocos SH realmente consultados na Comtrade, por versão (referência guardada no R2).
   const latestMonthly = [...versions.values()].filter((v) => v.kind === "monthly").map((v) => v.id).sort().at(-1);
   const blocks = new Map();
+  // Memória apenas desta requisição: atualizações e falhas são relidas na próxima. Várias versões manuais recorrem
+  // à mesma referência mensal; não baixar/decodificar o mesmo objeto (inclusive ausente) uma vez por país.
+  const references = new Map();
+  async function reference(k) {
+    if (!references.has(k)) {
+      const o = env.FILES ? await env.FILES.get(`trade-ref/${k}/hs6-blocks.json`).catch(() => null) : null;
+      references.set(k, o ? parse(await o.text(), null) : null);
+    }
+    return references.get(k);
+  }
   for (const vid of new Set(cur.filter((c) => c.source === "comtrade").map((c) => c.version_id))) {
     let ref = null;
-    for (const k of [vid, latestMonthly].filter(Boolean)) {
-      const o = env.FILES ? await env.FILES.get(`trade-ref/${k}/hs6-blocks.json`).catch(() => null) : null;
-      if (o) { ref = parse(await o.text(), null); break; }
+    for (const k of new Set([vid, latestMonthly].filter(Boolean))) {
+      ref = await reference(k);
+      if (ref) break;
     }
     blocks.set(vid, ref ? new Set(ref.blocks.flat().map(String)) : null);
   }
@@ -98,7 +110,7 @@ export async function productCoverage(env, { products, hsOf, months, countries, 
           if (!sm) state = "pending";
           else if (source === "comtrade" && sm.period_to && Number(sm.period_to) < comtradeMinYear) state = "stale";
           else if (sm.state === "purchase_identified") {
-            const all = parse(sm.hs6_json, {});
+            const all = sm.hs6;
             state = hs.some((h) => Number(all[h]) > 0) ? "positive" : "valid_absent";
           } else state = { no_record: "valid_absent", not_declared: "not_declared", data_unavailable: "failed" }[sm.state] ?? "pending";
           if (state === "valid_absent" && hs.some((h) => Number(hist.get(key)?.[h]) > 0)) state = "positive";
@@ -152,7 +164,9 @@ export async function destinationsFor(env, tenant, { products, profile, deps = {
     }
     pending += n;
   }
-  const sums = classified.length ? (await s(env, SUMMARY_SQL, w.comtradeMinYear, w.months, w.longest ?? w.months).all()).results : [];
+  const sums = classified.length ? (await s(env, SUMMARY_SQL, w.comtradeMinYear, w.months, w.longest ?? w.months).all()).results.map((sm) => ({ ...sm,
+    hs6: sm.hs6_json != null ? parse(sm.hs6_json, {}) : Object.fromEntries(parse(sm.top_json, []).map((t) => [String(t.hs6), t.usd])),
+  })) : [];
   const countries = new Map((await s(env, "SELECT iso3,iso2,name_pt,name_en FROM countries WHERE iso2 IS NOT NULL AND iso3<>'BRA'").all()).results.map((c) => [c.iso3, c]));
   // Cobertura: países com lista vigente, vencidos (a rotina mais recente não os atualizou) e em geração ou com falha.
   const cur = (await s(env, "SELECT iso3,source,version_id FROM trade_list_current").all()).results;
@@ -171,7 +185,7 @@ export async function destinationsFor(env, tenant, { products, profile, deps = {
       const c = countries.get(sm.iso3);
       if (!c) continue;
       if (sm.source === "comtrade" && Number(sm.period_to) < w.comtradeMinYear) continue; // declaração antiga: não é evidência atual
-      const all = sm.hs6_json != null ? parse(sm.hs6_json, {}) : Object.fromEntries(parse(sm.top_json, []).map((t) => [String(t.hs6), t.usd]));
+      const all = sm.hs6;
       const hit = hs.filter((h) => Number(all[h]) > 0);
       if (!hit.length) continue;
       // Histórico dentro da janela autorizada: MDIC no período guardado mais longo; Comtrade em todos os anos guardados.

@@ -54,7 +54,7 @@ async function world(t) {
   const demandId = crypto.randomUUID();
   DB.raw.prepare("INSERT INTO demands(id,tenant_id,company_id,commodity,product_id,created_by) VALUES (?,?,?,?,?,?)").run(demandId, "eag-internal", a, "coffee", "product-05", "system-admin");
   DB.raw.prepare("INSERT INTO demands(id,tenant_id,company_id,commodity,product_id,created_by) VALUES (?,?,?,?,?,?)").run(crypto.randomUUID(), "eag-internal", b, "corn", "product-01", "system-admin");
-  const v = await api(`/api/companies/${a}/contact-verifications`, "POST", { contactId: ana, demandId, type: "identity", status: "confirmed", method: "Telefonema com a pessoa", sourceReference: "Registro interno fictício" });
+  const v = await api(`/api/companies/${a}/contact-verifications`, "POST", { contactId: ana, demandId, type: "decision_authority", status: "confirmed", method: "Responsabilidade de compras confirmada (teste)", sourceReference: "Registro interno fictício" });
   assert.ok(v.status < 300, JSON.stringify(v.data));
   const { encryptPii } = await import("../src/crypto.js");
   DB.raw.prepare("INSERT INTO person_candidates(id,tenant_id,company_id,name_encrypted,name_hash,title_encrypted,email_encrypted,phone_encrypted,role_suggestion,relevance,source_kind,source_url,status,verified_at,refresh_after,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(crypto.randomUUID(), "eag-internal", c, await encryptPii("Carla Dias Teste", ctx.env), "hash-ficticio", await encryptPii("Compras", ctx.env), null, null, "provisional_decision_maker", "cargo de compras no site", "company_site", "https://gama.previa.invalid/equipe", "to_validate", "2026-10-20T10:00:00.000Z", "2027-04-18T10:00:00.000Z", "system-admin");

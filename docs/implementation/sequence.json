@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-10-20T22:27:32.962Z",
+  "updatedAt": "2026-10-22T19:14:18.366973+00:00",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -952,6 +952,28 @@
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Produção: Worker a74acf8e (código 1e7be00, migrações até 0048). Na branch, não publicado: filtro de disponibilidade e retomada dos resumos (migração 0049 só local; plano em PUBLICACAO-DISPONIBILIDADE-PLANO.md, reversão para a74acf8e). Pendências: SAG no Worker não comprovado; OpenStreetMap depende do navegador; regra do etanol no mapa só por etiqueta de produto (cobertura fraca); cadastro das 147 empresas do Chile não autorizado.",
       "next": "Observar a retomada dos resumos até zerar e o tempo da lista de destinos (12–16 s em 22/10, limite de 20 s da tela); se continuar perto do limite, reduzir as consultas da rota de destinos. Ligar a exploração em segundo plano só com decisão registrada."
+    },
+    {
+      "id": "REVISAO-INCREMENTAL-20261022",
+      "title": "Revisão incremental: decisores, pesquisa por idioma, cobertura e compliance progressivo",
+      "status": "partial",
+      "dependsOn": [
+        "PROSPECCAO-AUTOMATICA"
+      ],
+      "plan": "docs/implementation/revisao-2026-10-22/ENTENDIMENTO-E-PLANO.md",
+      "section": "Sequência de melhoria",
+      "read": [
+        "src/people-search.js",
+        "src/contact-authority.js",
+        "src/decisors.js",
+        "src/destinations.js",
+        "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md"
+      ],
+      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios.",
+      "validation": "tests/revisao-decisores.test.mjs; tests/cobertura-leituras.test.mjs; suíte completa e limitações em VALIDACAO.json",
+      "evidence": "docs/implementation/revisao-2026-10-22/REVISAO-INICIAL.md",
+      "blockedBy": "Integração de busca web e aplicação completa do compliance dos anexos ainda não implementadas; revisão local sem publicação.",
+      "next": "Validar as correções no ambiente original; implementar busca web com cobertura medida e orçamento autorizado; depois integrar qualificação progressiva."
     }
   ]
 }

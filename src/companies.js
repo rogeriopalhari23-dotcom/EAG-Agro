@@ -23,6 +23,7 @@ import {
 } from "./store.js";
 import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { decisorsFor, companiesMatchingPeople } from "./decisors.js";
+import { latestAuthoritySql } from "./contact-authority.js";
 import { productFor, productLinkStatement } from "./contact-products.js";
 import { contactTargetFlag, listProfiles } from "./profiles.js";
 import { validTimezone } from "./parameter-registry.js";
@@ -50,16 +51,19 @@ export async function listCompanies(request, env, actor) {
     where.push("EXISTS (SELECT 1 FROM buyer_profiles b WHERE b.tenant_id=c.tenant_id AND b.company_id=c.id AND b.icp_status=?)");
     args.push(oneOf(profile, ["in_icp", "out_small", "out_giant", "out_trader", "pending_size"], "perfil"));
   }
-  // Decisor: confirmado (identidade ou autoridade confirmada), identificado (contato com papel de comprador), a validar
+  // Decisor: confirmado (autoridade vigente para o produto), identificado (contato com papel de comprador), a validar
   // (pessoa encontrada e não aceita) ou sem decisor. Canal geral da empresa não conta como decisor.
   const decisor = p.get("decisor");
-  if (decisor === "confirmado") where.push("EXISTS (SELECT 1 FROM contacts k JOIN contact_verifications v ON v.contact_id=k.id AND v.status='confirmed' AND v.verification_type IN ('identity','decision_authority') WHERE k.tenant_id=c.tenant_id AND k.company_id=c.id AND k.contact_kind='person')");
+  const commodity = p.get("commodity");
+  if (decisor === "confirmado") {
+    where.push(`EXISTS (SELECT 1 FROM (${latestAuthoritySql("ct.tenant_id=c.tenant_id AND ct.company_id=c.id")}) authority WHERE role IN ('decision_maker','provisional_decision_maker','influencer')${commodity ? " AND commodity=?" : ""})`);
+    if (commodity) args.push(str(commodity, "commodity", 60));
+  }
   else if (decisor === "identificado") where.push("EXISTS (SELECT 1 FROM contacts k WHERE k.tenant_id=c.tenant_id AND k.company_id=c.id AND k.contact_kind='person' AND k.prospect_role IN ('decision_maker','provisional_decision_maker','influencer'))");
   else if (decisor === "a_validar") where.push("EXISTS (SELECT 1 FROM person_candidates pc WHERE pc.tenant_id=c.tenant_id AND pc.company_id=c.id AND pc.status='to_validate')");
   else if (decisor === "sem") where.push("NOT EXISTS (SELECT 1 FROM contacts k WHERE k.tenant_id=c.tenant_id AND k.company_id=c.id AND k.contact_kind='person') AND NOT EXISTS (SELECT 1 FROM person_candidates pc WHERE pc.tenant_id=c.tenant_id AND pc.company_id=c.id AND pc.status='to_validate')");
   else if (decisor) oneOf(decisor, ["confirmado", "identificado", "a_validar", "sem"], "decisor");
   // Commodity (perfil comprador ou demanda) e estado (unidade): EXISTS mantém uma linha por empresa.
-  const commodity = p.get("commodity");
   if (commodity) {
     where.push("(EXISTS (SELECT 1 FROM buyer_profiles b JOIN products pr ON pr.id=b.product_id WHERE b.tenant_id=c.tenant_id AND b.company_id=c.id AND pr.commodity=?) OR EXISTS (SELECT 1 FROM demands dm JOIN products pr ON pr.id=dm.product_id WHERE dm.tenant_id=c.tenant_id AND dm.company_id=c.id AND pr.commodity=?))");
     args.push(str(commodity, "commodity", 60), str(commodity, "commodity", 60));

@@ -1,0 +1,43 @@
+{
+  "at": "2026-10-22T19:14:18.366973+00:00",
+  "baseCommit": "843d321224cbe4a941be490519dea67c8f955306",
+  "environment": "Linux isolado; Node 24.19.0; fontes e transportes de teste simulados",
+  "baseline": {
+    "main": 589,
+    "worker": 2,
+    "bridge": 37,
+    "failures": 0
+  },
+  "final": {
+    "main": 596,
+    "worker": 2,
+    "bridge": 37,
+    "failures": 0,
+    "newRegressionTests": 7
+  },
+  "runner": "Mesmas etapas de scripts/check.mjs, em cópia temporária fora do produto, com --test-concurrency=1. A tentativa paralela não produziu relatório final e não foi contada como aprovação.",
+  "passed": [
+    "syntax src/public/scripts/bridge",
+    "validacao de sequencia: 51 tarefas sem ciclos",
+    "skill original validada por hash",
+    "build e validacao do artefato publico",
+    "suite principal",
+    "workerd + D1: banco vazio e migracao com dados legados",
+    "ponte: transporte simulado",
+    "catalogo completo: destinos preservados nas 22 commodities",
+    "git diff --check"
+  ],
+  "measurements": {
+    "scenario": "3 versoes manuais com referencia mensal R2 compartilhada",
+    "beforeReads": 6,
+    "afterReads": 4,
+    "productionLatencyMeasured": false
+  },
+  "limitations": [
+    "Teste de interface nao executou: Chromium ausente; download pelo Playwright devolveu arquivo invalido. Repetir no ambiente original.",
+    "npm run db:migrate:local terminou com codigo 1 sem concluir; nao contabilizado como aprovacao. As migracoes foram exercitadas pela suite SQLite e pelos dois testes workerd/D1. Nenhuma migracao foi criada ou alterada.",
+    "Nao houve consulta a producao, pesquisa atual de empresas, coleta de perfis LinkedIn, envio real, gasto de creditos ou publicacao.",
+    "Auditoria completa de todos os modulos e integracao do novo roteiro de compliance permanecem em andamento."
+  ],
+  "codeStatus": "correcoes locais para revisao; nao publicado"
+}

@@ -216,19 +216,9 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
 }
 
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.
-export function assistedLinks(c) {
-  const roles = c.country_code === "BR" ? ["compras", "suprimentos", "comprador", "diretor"] : ["Einkauf", "Beschaffung", "purchasing", "procurement", "sourcing", "Geschäftsführer"];
-  const q = (t) => encodeURIComponent(t);
-  const links = [
-    { label: "LinkedIn — pessoas da empresa com cargo de compras (abrir e conferir manualmente)", url: `https://www.linkedin.com/search/results/people/?keywords=${q(`${c.trade_name || c.legal_name} ${roles.slice(0, 3).join(" OR ")}`)}` },
-    { label: "Busca web — compras na empresa", url: `https://www.google.com/search?q=${q(`"${c.trade_name || c.legal_name}" (${roles.join(" OR ")})`)}` },
-  ];
-  if (c.website) {
-    const host = (() => { try { return new URL(c.website).hostname; } catch { return null; } })();
-    if (host) links.push({ label: "Site da empresa — equipe e contato", url: `https://www.google.com/search?q=${q(`site:${host} (team OR equipe OR ansprechpartner OR "über uns" OR ${roles.slice(0, 2).join(" OR ")})`)}` });
-  }
-  return links;
-}
+import { assistedLinks } from "./people-search.js";
+import { latestAuthoritySql } from "./contact-authority.js";
+export { assistedLinks } from "./people-search.js";
 
 const STATE_LABEL = { to_validate: "contato de compras a validar", accepted: "contato aceito (cargo a verificar)", dismissed: "descartado" };
 
@@ -239,8 +229,9 @@ export async function listPeople(env, actor, companyId, deps = {}) {
   const research = await s(env, "SELECT * FROM people_research WHERE company_id=?", c.id).first();
   const rows = (await s(env, "SELECT * FROM person_candidates WHERE tenant_id=? AND company_id=? ORDER BY status='dismissed', created_at", actor.tenant_id, c.id).all()).results;
   const verifs = (
-    await s(env, "SELECT v.contact_id,v.verification_type,v.status FROM contact_verifications v JOIN contacts ct ON ct.id=v.contact_id WHERE v.tenant_id=? AND ct.company_id=? ORDER BY v.verified_at", actor.tenant_id, c.id).all()
+    await s(env, "SELECT v.contact_id,v.verification_type,v.status FROM contact_verifications v JOIN contacts ct ON ct.id=v.contact_id AND ct.tenant_id=v.tenant_id WHERE v.tenant_id=? AND ct.company_id=? ORDER BY v.verified_at,v.rowid", actor.tenant_id, c.id).all()
   ).results;
+  const authority = new Set((await s(env, latestAuthoritySql("ct.tenant_id=? AND ct.company_id=?"), actor.tenant_id, c.id).all()).results.map((v) => v.contact_id));
   const confirmed = (cid, type) => { const last = verifs.filter((v) => v.contact_id === cid && v.verification_type === type).pop(); return last?.status === "confirmed"; };
   const contactRows = (await s(env, "SELECT * FROM contacts WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).all()).results;
   const contacts = new Map(contactRows.map((r) => [r.id, r]));
@@ -255,7 +246,7 @@ export async function listPeople(env, actor, companyId, deps = {}) {
   for (const r of rows) {
     const [name, title, email, phone] = await Promise.all([r.name_encrypted, r.title_encrypted, r.email_encrypted, r.phone_encrypted].map((v) => decryptPii(v, env)));
     const ct = r.contact_id ? contacts.get(r.contact_id) : null;
-    const decider = ct && confirmed(ct.id, "decision_authority");
+    const decider = ct && authority.has(ct.id);
     const titleOk = ct && (decider || confirmed(ct.id, "job_title"));
     // Quatro estados independentes (pedido de Rogério em 2026-09-30): relevância/aceite, cargo, compra e aprovação.
     const states = {

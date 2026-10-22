@@ -1,12 +1,13 @@
 // Decisores e canais por empresa (só leitura), para a lista de empresas, o resumo da empresa e os resultados da prospecção.
 // Situação de cada pessoa:
-//   confirmado   — contato com identidade ou autoridade de compra registrada como confirmada (contact_verifications);
+//   confirmado   — autoridade de compra confirmada pela verificação vigente para o produto (contact_verifications);
 //   identificado — contato aceito com papel de comprador (decisor, decisor provisório ou influenciador), sem confirmação;
 //   a validar    — pessoa encontrada numa fonte permitida e ainda não aceita (person_candidates).
 // Canal geral da empresa (contact_kind = company_channel) fica à parte: nunca aparece como contato pessoal de comprador.
 // Mesma visibilidade do detalhe da empresa (que já mostra os contatos decriptados); nada é deduzido nem validado aqui.
 import { decryptPii } from "./crypto.js";
 import { productLinks } from "./contact-products.js";
+import { latestAuthoritySql } from "./contact-authority.js";
 // Com productId, a pessoa só conta como decisora quando está vinculada a esse produto (contact_products); vinculada só
 // a outro produto fica como "responde por outro produto"; sem vínculo, "produto não informado". Nada é propagado.
 
@@ -25,7 +26,7 @@ async function rowsFor(env, tenant, ids) {
   }
   const cids = contacts.map((c) => c.id);
   for (const part of chunks(cids, 50))
-    if (part.length) verif.push(...(await env.DB.prepare(`SELECT contact_id,verification_type FROM contact_verifications WHERE tenant_id=? AND status='confirmed' AND verification_type IN ('identity','decision_authority') AND contact_id IN (${part.map(() => "?").join(",")})`).bind(tenant, ...part).all()).results);
+    if (part.length) verif.push(...(await env.DB.prepare(latestAuthoritySql(`ct.tenant_id=? AND ct.id IN (${part.map(() => "?").join(",")})`)).bind(tenant, ...part).all()).results);
   return { contacts, verif, cands };
 }
 
@@ -34,7 +35,7 @@ export async function decisorsFor(env, tenant, ids, { productId = null } = {}) {
   const out = new Map(ids.map((id) => [id, { people: [], channels: [] }]));
   if (!ids.length) return out;
   const { contacts, verif, cands } = await rowsFor(env, tenant, ids);
-  const confirmed = new Set(verif.map((v) => v.contact_id));
+  const confirmed = new Set(verif.filter((v) => !productId || v.product_id === productId).map((v) => v.contact_id));
   const links = await productLinks(env, tenant, contacts.filter((c) => c.contact_kind !== "company_channel").map((c) => c.id));
   for (const c of contacts) {
     const [name, title, email, phone] = await Promise.all([c.full_name_encrypted, c.job_title_encrypted, c.email_encrypted, c.phone_encrypted].map((x) => decryptPii(x, env)));
@@ -51,7 +52,7 @@ export async function decisorsFor(env, tenant, ids, { productId = null } = {}) {
   }
   for (const p of cands) {
     const [name, title, email, phone] = await Promise.all([p.name_encrypted, p.title_encrypted, p.email_encrypted, p.phone_encrypted].map((x) => decryptPii(x, env)));
-    out.get(p.company_id).people.push({ kind: "candidate", id: p.id, name: name || null, title: title || null, email: email || null, phone: phone || null, role: p.role_suggestion, roleLabel: ROLE_LABEL[p.role_suggestion] ?? "papel sugerido", buyer: BUYER_ROLES.has(p.role_suggestion), status: "a validar", sourceUrl: p.source_url, sourceLabel: p.source_kind, verifiedAt: p.verified_at });
+    out.get(p.company_id).people.push({ kind: "candidate", id: p.id, products: [], productScope: productId ? "not_informed" : null, productScopeLabel: productId ? "produto não informado" : null, name: name || null, title: title || null, email: email || null, phone: phone || null, role: p.role_suggestion, roleLabel: ROLE_LABEL[p.role_suggestion] ?? "papel sugerido", buyer: !productId && BUYER_ROLES.has(p.role_suggestion), status: "a validar", sourceUrl: p.source_url, sourceLabel: p.source_kind, verifiedAt: p.verified_at });
   }
   for (const box of out.values()) {
     box.people.sort((a, b) => (b.buyer ? 1 : 0) - (a.buyer ? 1 : 0) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || String(a.name).localeCompare(String(b.name), "pt-BR"));
