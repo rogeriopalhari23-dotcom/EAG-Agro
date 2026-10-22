@@ -964,6 +964,30 @@ function kv(pairs) {
     ]),
   );
 }
+// Maturidade da oportunidade (procedimento de qualificação da EAG): fase, só o que falta, diligência e documentos da fase.
+// Leitura calculada no servidor; nada aqui aprova, envia ou grava.
+const STAGE_TAG = { ok: ["tag ok", "conferido"], pending: ["tag warn", "pendente"], alert: ["tag bad", "alerta"] };
+const LANG_NAME = { "pt-BR": "português", es: "espanhol", en: "inglês" };
+function stagePanel(st) {
+  const box = el("div", { class: "stage" });
+  box.append(text("h3", st.phaseLabel), text("p", `Próximo passo: ${st.nextStep}`));
+  if (st.missing?.length) box.append(text("p", `Falta: ${st.missing.join(", ")}.`, "muted"));
+  if (st.questions?.length)
+    box.append(details(`Perguntas sugeridas (${st.questions.length}) — ${st.language ? LANG_NAME[st.language] : "idioma pendente"}`,
+      el("ul", {}, ...st.questions.map((q) => el("li", {}, text("strong", q.label), " — ", q.text ?? q.textPt, q.text && q.textPt && q.text !== q.textPt ? text("small", ` (${q.textPt})`, "muted") : null)))));
+  if (st.languageNote) box.append(text("p", st.languageNote, "muted"));
+  const dg = st.diligence;
+  box.append(details(`Diligência preliminar: ${dg.resultLabel}`, el("div", {},
+    el("ul", {}, ...dg.items.map((i) => el("li", {}, text("span", STAGE_TAG[i.state][1], STAGE_TAG[i.state][0]), " ", i.label, i.note ? text("small", ` — ${i.note}`, "muted") : null))),
+    dg.note ? text("p", dg.note, "muted") : null)));
+  if (st.documentsNow?.length) box.append(text("p", `Documentos desta fase: ${st.documentsNow.join("; ")}.`));
+  if (st.documentsLater?.length) box.append(text("p", `Ainda não pedir (fase posterior): ${st.documentsLater.join("; ")}.`, "muted"));
+  if (st.documentsNote) box.append(text("p", st.documentsNote, "muted"));
+  if (st.avoid?.length) box.append(text("p", `Evitar agora: ${st.avoid.join("; ")}.`, "muted"));
+  if (st.rules?.length) box.append(text("p", st.rules.join(" "), "muted"));
+  box.append(text("p", st.crmReminder, "muted"), text("p", st.notice, "form-hint"));
+  return el("details", { open: "" }, el("summary", {}, "Maturidade da oportunidade"), box);
+}
 function productSelect(name = "productId", value) {
   return select(
     "Produto",
@@ -1749,6 +1773,7 @@ async function companyNode(id, offset = 0, inDrawer = false) {
             : null,
         ),
       );
+    if (d.stage) box.append(stagePanel(d.stage));
     box.append(
       scoreBox,
       writable()

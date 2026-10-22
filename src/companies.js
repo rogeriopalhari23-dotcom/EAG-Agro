@@ -30,6 +30,8 @@ import { validTimezone } from "./parameter-registry.js";
 import { isSuppressed } from "./operations.js";
 import { invalidationStatements } from "./fichas.js";
 import { validateFields, completeness } from "./demand.js";
+import { opportunityStage } from "./opportunity-stage.js";
+import { complianceStatus } from "./scores.js";
 export async function listCompanies(request, env, actor) {
   const { limit, offset } = page(request),
     p = new URL(request.url).searchParams,
@@ -200,8 +202,32 @@ export async function getCompany(request, env, actor, id) {
       );
       d.completeness = completeness(out.demandFields[d.id], d).score;
     }
+    await attachStages(env, actor, out);
   }
   return out;
+}
+// Maturidade de cada demanda (procedimento de qualificação da EAG): só leitura dos registros existentes.
+async function attachStages(env, actor, out) {
+  const c = out.company;
+  const [verifs, authority, risk, screening] = await Promise.all([
+    s(env, "SELECT v.contact_id,v.demand_id,v.status FROM contact_verifications v JOIN contacts ct ON ct.id=v.contact_id AND ct.tenant_id=v.tenant_id WHERE v.tenant_id=? AND ct.company_id=? AND ct.contact_kind='person' AND v.verification_type='identity' ORDER BY v.verified_at,v.rowid", actor.tenant_id, c.id).all(),
+    s(env, latestAuthoritySql("ct.tenant_id=? AND ct.company_id=?"), actor.tenant_id, c.id).all(),
+    s(env, "SELECT COUNT(*) n,MAX(severity) max FROM risk_observations WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).first(),
+    complianceStatus(env, actor.tenant_id, c.id),
+  ]);
+  const identity = new Map();
+  for (const v of verifs.results) identity.set(`${v.contact_id}|${v.demand_id}`, v.status);
+  const responsibleKnown = out.contacts.some((k) => k.contactKind === "person" && ["decision_maker", "provisional_decision_maker", "influencer"].includes(k.prospectRole));
+  for (const d of out.demands)
+    d.stage = opportunityStage({
+      market: d.market, countryCode: c.country_code, finalBuyerRequired: !!d.final_buyer_required, fields: out.demandFields[d.id],
+      facts: {
+        registrationId: c.registration_id, registrationType: c.registration_id_type, website: c.website,
+        identityConfirmed: [...identity].some(([k, st]) => k.endsWith(`|${d.id}`) && st === "confirmed"),
+        authorityConfirmed: authority.results.some((a) => a.product_id === d.product_id),
+        sanctions: screening.status, riskCount: risk?.n ?? 0, maxRiskSeverity: risk?.max ?? 0, responsibleKnown,
+      },
+    });
 }
 export async function createCompany(request, env, actor, rid) {
   requireRole(actor, WRITE_ROLES);
