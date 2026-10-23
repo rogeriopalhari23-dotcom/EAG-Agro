@@ -1,0 +1,11 @@
+[
+  { "id": "cafe-alemanha", "commodity": "coffee", "hs4": "0901", "iso2": "DE", "fontes": ["de_coffee_assoc", "osm"], "web": { "consulta": "<consulta usada na busca web>" } },
+  { "id": "cafe-italia", "commodity": "coffee", "hs4": "0901", "iso2": "IT", "fontes": ["osm"], "web": { "consulta": "<consulta usada na busca web>" } },
+  { "id": "acucar-chile", "commodity": "sugar", "hs4": "1701", "iso2": "CL", "fontes": ["osm"], "web": { "consulta": "<consulta usada na busca web>" } },
+  { "id": "milho-espanha", "commodity": "corn", "hs4": "1005", "iso2": "ES", "fontes": ["osm"], "web": { "consulta": "<consulta usada na busca web>" } },
+  {
+    "id": "milho-goias", "commodity": "corn", "hs4": "1005", "iso2": "BR", "subdivisao": "BR-GO", "fontes": ["sipeagro", "osm"],
+    "sipeagro": { "uf": "GO", "atividade": ["FABRICANTE"], "classes": ["RAÇÃO", "CONCENTRADO", "NÚCLEO", "SUPLEMENTO", "ALIMENTO"] },
+    "web": { "consulta": "<consulta usada na busca web>" }
+  }
+]
