@@ -84,7 +84,7 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
 - Edge (prévia de demonstração, Brave simulada):
   - **Rodadas.** Quando há fontes gratuitas pendentes, a busca web fica bloqueada. Sem fonte gratuita aplicável, ela é liberada. Os resultados aparecem para conferência e não são gravados. O registro sem conferir a página original é recusado; com a página conferida, é aceito.
   - **Perfis públicos.** A tela mostra as contagens, as incertezas e a consulta pelo nome exato. A sugestão vira contato a validar.
-  - O único erro no console é um aviso de CSP (política de segurança de conteúdo). Ele é anterior a esta mudança: vem do estilo inline da barra de etapas da Visão geral, em `public/app.js:466`, e o diff não acrescenta nenhum `style`.
+  - Nenhuma exceção de JavaScript. O console mostra só mensagens esperadas ou anteriores: o 422 da tentativa de registro recusada de propósito, o 404 do favicon e um aviso de CSP (política de segurança de conteúdo) que já existia, vindo do estilo inline da barra de etapas da Visão geral (`public/app.js:466`). O diff não acrescenta nenhum `style`.
   - O bloco do Radar Internacional não foi aberto no Edge. A prévia de demonstração não gera a lista mensal de países sem armazenamento R2. Esse bloco usa os mesmos componentes de resultado e registro da rodada, e a API dele está coberta pelos testes.
 
 **Reais**, em 23/10, pelo executor único (prévia em modo real, banco em memória isolado):

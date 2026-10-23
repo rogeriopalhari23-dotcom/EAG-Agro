@@ -3975,7 +3975,7 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - roteiro da amostra só como ensaio;
   - comparação reproduzível em `scripts/comparar-gratuito-brave.mjs`.
 - Testes simulados: `tests/web-discovery.test.mjs` (9) e `tests/comparacao.test.mjs` (2).
-- Edge, na prévia de demonstração: 13 de 14 verificações OK. A 14ª é um aviso de CSP anterior a esta mudança, no estilo inline da barra de etapas da Visão geral.
+- Edge, na prévia de demonstração: 13 de 14 verificações OK e nenhuma exceção de JavaScript. A 14ª acusou só mensagens esperadas ou anteriores: aviso de CSP do estilo inline da barra de etapas da Visão geral, 404 do favicon e o 422 da tentativa de registro recusada de propósito.
 - Verificação real pelo executor único: 2 consultas. Consumo de 28 para 30 de 900. Nada gravado da resposta.
 - Comparação refeita pelo roteiro, com as fontes gratuitas reais e sem consulta nova à Brave.
 - Persistência de resultados bloqueada: a Brave condiciona o armazenamento a plano com direito de armazenamento, ainda não confirmado na conta.
