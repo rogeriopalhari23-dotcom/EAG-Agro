@@ -3820,12 +3820,72 @@ function peoplePanel(companyId) {
         ),
       ),
       details("Pesquisa assistida (você abre e registra o que confirmar)", el("ul", {}, ...v.assisted.map((l) => el("li", {}, el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label))))),
+      writable() ? publicProfilesBlock(companyId, load) : null,
       writable() ? details("Registrar pessoa encontrada (com fonte)", personForm(companyId, load)) : null,
       writable() ? details("Registrar canal geral publicado (info@, kontakt@)", channelForm(companyId, load)) : null,
     );
   };
   load().catch((e) => box.replaceChildren(text("small", e.message)));
   return box;
+}
+// Buscar perfis públicos (busca web pelo nome exato + termos locais de compras). Sem login, mensagens ou automação do
+// LinkedIn; nada do resultado é gravado. Usar uma sugestão = registrar a pessoa "a validar" depois de abrir o perfil.
+const PROFILE_MATCH = { possible_match: ["possível correspondência — empresa no título", "tag"], inconclusive: ["inconclusivo — empresa só na descrição", "tag warn"], no_match: ["sem correspondência no título", "tag warn"] };
+function publicProfilesBlock(companyId, done) {
+  const name = input("Nome exato da empresa (vazio = nome cadastrado sem a forma jurídica)", "name", "text", "", false);
+  const prod = acceptProduct();
+  const out = el("div");
+  const suggestion = (p, consultedAt) => {
+    const n = input("Nome conferido no perfil", "name", "text", p.person ?? "");
+    const t = input("Cargo conferido no perfil", "title", "text", p.headline ?? "");
+    const ok = el("input", { type: "checkbox" });
+    return details("Usar como sugestão (entra como contato a validar)", el(
+      "div",
+      {},
+      n.node, t.node,
+      el("label", {}, ok, " Abri o perfil público e conferi nome e cargo"),
+      button("Registrar pessoa a validar", async () => {
+        await api(`/api/companies/${companyId}/people`, "POST", {
+          name: n.control.value, title: t.control.value, sourceKind: "linkedin_manual", sourceUrl: p.url, origin: "web_search", verifiedOnOriginalPage: ok.checked,
+          relevance: `Busca de perfis públicos (${consultedAt.slice(0, 10)}): ${PROFILE_MATCH[p.match][0]}. Vínculo atual e autoridade de compra não confirmados.`.slice(0, 300),
+        });
+        notice("Pessoa registrada como contato a validar. Vínculo atual e poder de compra continuam a confirmar.");
+        await done();
+      }, true),
+    ));
+  };
+  return details("Buscar perfis públicos (busca web pelo nome exato)", el(
+    "div",
+    {},
+    text("small", "Busca web por perfis públicos com o nome exato da empresa e termos de compras do idioma do país. Nome no título é só indício; a descrição costuma listar empregos anteriores."),
+    el("div", { class: "form-grid" }, name.node, prod.node),
+    button("Buscar perfis públicos", async () => {
+      const r = await api(`/api/companies/${companyId}/public-profiles`, "POST", { ...(name.control.value.trim() ? { name: name.control.value.trim() } : {}), ...(prod.control.value ? { productId: prod.control.value } : {}) });
+      out.replaceChildren(
+        text("small", `Consulta (${r.consultedAt.slice(0, 10)}, ${r.source}): ${r.query.q}`),
+        text("small", `Possíveis correspondências: ${r.counts.possibleMatch} · inconclusivos: ${r.counts.inconclusive} · sem correspondência: ${r.counts.noMatch}`),
+        text("small", r.notice),
+        text("small", budgetLine(r.budget)),
+        ...r.items.map((p) =>
+          el(
+            "div",
+            { class: "row" },
+            el(
+              "div",
+              {},
+              text("strong", p.title),
+              text("span", PROFILE_MATCH[p.match][0], PROFILE_MATCH[p.match][1]),
+              text("small", p.description),
+              text("small", `Incertezas: ${p.uncertainties.join("; ")}.`),
+              el("small", {}, el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, "Abrir perfil público")),
+              p.match === "no_match" ? null : suggestion(p, r.consultedAt),
+            ),
+          ),
+        ),
+      );
+    }),
+    out,
+  ));
 }
 function channelForm(companyId, done) {
   const f = (name, label, type = "text") => el("label", {}, label, el("input", { name, type }));
@@ -3897,6 +3957,116 @@ function candidateRow(c, chosen) {
   );
 }
 
+// Busca web complementar (Brave): só com lacuna das fontes gratuitas; resultado fica só na tela (não é gravado).
+// Para registrar, a pessoa abre a página original e informa o que conferiu; a candidata entra "a validar".
+const budgetLine = (b) => `Orçamento da busca web em ${b.month}: ${b.used} de ${b.cap} consultas usadas (US$ ${b.costPerQueryUsd.toFixed(3)} cada, dentro do crédito mensal)${b.configured ? "" : " · chave não configurada neste ambiente"}.`;
+const firstPart = (t) => String(t ?? "").split(/\s+[|–—-]\s+|:\s/)[0].trim().slice(0, 120);
+function webResultRow(it, register) {
+  const checked = el("input", { type: "checkbox" });
+  const name = input("Nome conferido na página", "name", "text", it.known ? it.known.name : firstPart(it.title));
+  const page = input("Página original conferida (URL)", "sourceUrl", "url", it.url);
+  const act = input("Atividade conferida na página (o que a empresa faz)", "activityText", "text", "", !it.known);
+  const distinct = el("input", { type: "checkbox" });
+  return el(
+    "div",
+    { class: "row" },
+    el(
+      "div",
+      {},
+      text("strong", it.title),
+      text("span", it.stage, "tag warn"),
+      it.known ? text("span", `já cadastrada: ${it.known.name}`, "tag") : null,
+      it.alreadyCandidate ? text("span", "já está entre as candidatas desta busca", "tag") : null,
+      text("small", `${it.host} · ${it.description}`),
+      el("small", {}, el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer" }, "Abrir página original"), " — confira nome, país, atividade e evidências antes de registrar. Título e descrição da busca não provam compra, importação do Brasil nem aceitação de GMO."),
+      writable()
+        ? details(it.known ? "Relacionar a empresa já cadastrada a esta commodity" : "Registrar como candidata a validar", el(
+            "div",
+            {},
+            it.known ? null : name.node, page.node, it.known ? null : act.node,
+            el("label", {}, checked, " Abri a página original e conferi os dados"),
+            it.known ? null : el("label", {}, distinct, " Se houver empresa de nome parecido: confirmo que é outra (sem fusão automática)"),
+            button(it.known ? "Relacionar" : "Registrar candidata", async () => {
+              await register({ companyId: it.known?.companyId, name: name.control.value, website: it.origin, sourceUrl: page.control.value, activityText: act.control.value || undefined, verifiedOnOriginalPage: checked.checked, confirmDistinct: distinct.checked });
+            }, true),
+          ))
+        : null,
+    ),
+  );
+}
+function webResults(r, register) {
+  return el(
+    "div",
+    {},
+    text("small", `Consulta: “${r.query.q}” (idioma ${r.query.lang}${r.query.notes?.length ? `; ${r.query.notes.join("; ")}` : ""}) · motivo: ${r.gap} · ${r.total} resultado(s): ${r.items.length} site(s) para conferir; fora (diretórios, redes, notícias, referências): ${Object.entries(r.noise).map(([k, v]) => `${k} ${v}`).join(", ") || "nenhum"}.`),
+    text("small", r.notice),
+    text("small", budgetLine(r.budget)),
+    ...r.items.map((it) => webResultRow(it, register)),
+  );
+}
+async function webSearchBlock(x) {
+  if (x.status !== "open" || !writable()) return null;
+  const st = await api(`/api/foreign-searches/${x.id}/web-search`);
+  const out = el("div");
+  const roleLabel = { processor: "consumidoras/processadoras", trader: "traders/importadores" };
+  const register = async (body) => {
+    const r = await api(`/api/foreign-searches/${x.id}/web-search/register`, "POST", { ...body, role: out.dataset.role });
+    notice(`${r.reused ? "Empresa já cadastrada relacionada a esta commodity" : "Candidata registrada"}: ${r.stage}.`);
+  };
+  return details(
+    "Busca web complementar (Brave) — só quando as fontes gratuitas deixam lacuna",
+    el(
+      "div",
+      {},
+      text("small", st.notice),
+      text("small", budgetLine(st.budget)),
+      ...Object.entries(st.roles).map(([role, g]) =>
+        el(
+          "div",
+          { class: "toolbar" },
+          text("small", `${roleLabel[role]}: ${g.allowed ? `liberada — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas desta busca no mês)`),
+          g.allowed && g.query && st.budget.configured
+            ? button(`Buscar ${roleLabel[role]} na web: “${g.query.q}”`, async () => {
+                const r = await api(`/api/foreign-searches/${x.id}/web-search`, "POST", { role });
+                out.dataset.role = role;
+                out.replaceChildren(webResults(r, register));
+              })
+            : null,
+        ),
+      ),
+      out,
+    ),
+  );
+}
+// Rodada: mesma regra; o registro vai pela pesquisa assistida, com a página original como fonte.
+async function roundWebBlock(id, base) {
+  const st = await api(`${base}/web-search`);
+  const out = el("div");
+  const register = async (b) => {
+    if (b.companyId) return notice("Empresa já cadastrada: a rodada a encontra pelo CNPJ na conciliação; registre a candidata só se for outra unidade.", true);
+    await api(`${base}/candidates`, "POST", { intake: "assisted", candidate: { name: b.name, sourceUrl: b.sourceUrl, origin: "web_search", verifiedOnOriginalPage: b.verifiedOnOriginalPage, evidence: b.activityText ? { kind: "operation", strength: "own_source", quote: b.activityText } : undefined } });
+    notice("Candidata registrada pela pesquisa assistida (a validar).");
+  };
+  const g = st.gap;
+  return details(
+    "Busca web complementar (Brave) — só quando as fontes gratuitas deixam lacuna",
+    el(
+      "div",
+      {},
+      text("small", st.notice),
+      text("small", budgetLine(st.budget)),
+      text("small", `${g.allowed ? `Liberada — ${g.basis}` : g.reason} (${st.usedThisMonth}/${st.limit} consultas desta rodada no mês)`),
+      g.allowed && st.query && st.budget.configured
+        ? button(`Buscar na web: “${st.query.q}”`, async () => {
+            const r = await api(`${base}/web-search`, "POST", {});
+            out.replaceChildren(webResults(r, register));
+          })
+        : null,
+      out,
+    ),
+  );
+}
+
 async function discoveryPanel(x) {
   const d = await api(`/api/foreign-searches/${x.id}/discovery`);
   const wrap = el("div");
@@ -3951,6 +4121,7 @@ async function discoveryPanel(x) {
           : null,
       ),
       unavailable.length ? text("small", `Fontes pertinentes pendentes: ${unavailable.map((s) => `${s.label} (${s.note})`).join("; ")}.`) : null,
+      await webSearchBlock(x),
     );
   wrap.append(
     text("p", d.notice, "muted"),
@@ -5069,6 +5240,7 @@ async function showRound(id) {
           "Registrar candidata",
         ),
       ),
+      await roundWebBlock(id, base).catch((e) => text("small", `Busca web complementar indisponível: ${e.message}`)),
     );
     cand.append(
       el(

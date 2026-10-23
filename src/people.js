@@ -218,6 +218,7 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.
 import { assistedLinks } from "./people-search.js";
 import { latestAuthoritySql } from "./contact-authority.js";
+import { assertOriginalPage } from "./web-discovery.js";
 export { assistedLinks } from "./people-search.js";
 
 const STATE_LABEL = { to_validate: "contato de compras a validar", accepted: "contato aceito (cargo a verificar)", dismissed: "descartado" };
@@ -366,6 +367,11 @@ export async function addPerson(request, env, actor, rid, companyId) {
   const kind = oneOf(i.sourceKind, ["company_site", "directory", "linkedin_manual", "manual"], "tipo de fonte");
   const sourceUrl = url(i.sourceUrl);
   if (!sourceUrl) fail(422, "source_required", "Informe a URL da fonte onde a pessoa e o cargo aparecem.");
+  // Sugestão da busca de perfis públicos: só depois de a pessoa abrir o perfil original (nada do resultado é fonte).
+  if (i.origin === "web_search") {
+    if (kind !== "linkedin_manual") fail(422, "invalid_field", "Sugestão de perfil público entra como LinkedIn (consulta manual).");
+    assertOriginalPage(sourceUrl, i.verifiedOnOriginalPage, { profile: true });
+  }
   const email = str(i.email, "e-mail", 320, true);
   const emailSource = email ? url(i.emailSourceUrl) : null;
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(422, "invalid_email", "E-mail inválido.");

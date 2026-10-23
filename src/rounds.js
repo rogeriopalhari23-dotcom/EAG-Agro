@@ -26,6 +26,7 @@ import { sipeagroToCandidates } from "./rodada/sources/sipeagro.js";
 import { importCandidates, assistedCandidate } from "./rodada/sources/import.js";
 import { renderReport } from "./rodada/report.js";
 import { operationRecord, describeOperation } from "./provenance.js";
+import { assertOriginalPage } from "./web-discovery.js";
 
 // Fontes automáticas que o Worker consegue executar (o OSM sai pelo navegador; ver sources/osm.js).
 const WORKER_FETCHERS = { "br-cnpj-ws": (fetchImpl) => brCnpjWs({ fetchImpl }) };
@@ -357,6 +358,9 @@ export async function addCandidates(request, env, actor, rid, id) {
     }
   } else {
     source = "assisted";
+    // Vinda da busca web complementar: só com a página original da empresa conferida pela pessoa (resultado de busca
+    // não é fonte e não é gravado).
+    if (i.candidate?.origin === "web_search") assertOriginalPage(i.candidate.sourceUrl, i.candidate.verifiedOnOriginalPage);
     const out = assistedCandidate(i.candidate, { country: config.origin.country, consultedAt: at, by: actor.id });
     if (!out.candidate) fail(422, "invalid_candidate", "Candidata inválida.", { errors: out.errors });
     candidates = [out.candidate];

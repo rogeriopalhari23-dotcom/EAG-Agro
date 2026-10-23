@@ -48,11 +48,19 @@ const COMMODITY_TERMS = {
 };
 const phrase = (text) => `"${String(text ?? "").replace(/["\\\r\n]/g, " ").replace(/\s+/g, " ").trim()}"`;
 
+// Idiomas de pesquisa do país (vazio = só inglês). Também usado pela busca web complementar (src/web-discovery.js).
+export function searchLanguages(countryCode) {
+  const iso = String(countryCode ?? "").toUpperCase();
+  return MULTILINGUAL[iso] ?? Object.keys(GROUPS).filter((key) => GROUPS[key].split(" ").includes(iso));
+}
+// Termos de compras no idioma do país, mais os ingleses e o cargo de comprador da commodity.
+export function purchaseTerms(countryCode, commodities = []) {
+  return [...new Set([...searchLanguages(countryCode).flatMap((l) => TERMS[l]), ...EN, ...commodities.flatMap((c) => COMMODITY_TERMS[c] ?? [])])];
+}
+
 // commodities: códigos das demandas/perfis da empresa (opcional), para incluir o cargo de comprador do produto.
 export function assistedLinks(company, { commodities = [] } = {}) {
-  const iso = String(company.country_code ?? "").toUpperCase();
-  const langs = MULTILINGUAL[iso] ?? Object.keys(GROUPS).filter((key) => GROUPS[key].split(" ").includes(iso));
-  const roles = [...new Set([...langs.flatMap((l) => TERMS[l]), ...EN, ...commodities.flatMap((c) => COMMODITY_TERMS[c] ?? [])])];
+  const roles = purchaseTerms(company.country_code, commodities);
   const who = phrase(company.trade_name || company.legal_name);
   const query = `${who} AND (${roles.map(phrase).join(" OR ")})`;
   const web = (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`;

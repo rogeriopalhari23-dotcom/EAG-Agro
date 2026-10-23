@@ -57,6 +57,11 @@ if (DRY) {
   for (const p of plan) console.log(`${p.commodity}/${p.country}: ${p.discovery.map((q) => JSON.stringify(q)).join(" · ")} + até 3 pesquisas de pessoas (site:linkedin.com/in) nos sites corporativos encontrados`);
   process.exit(0);
 }
+// Executor único desde 23/10/2026: a busca web sai só pelo Compass (prévia local, tests/preview-server.mjs com
+// PREVIEW_REAL=1), que reserva no orçamento antes de cada chamada e desconta este mesmo consumo registrado. Este roteiro
+// fica só como ensaio; a comparação reproduzível é scripts/comparar-gratuito-brave.mjs (sem chamada à Brave).
+console.error("Execução real desativada: o executor único da busca web é a prévia local do Compass. Use --ensaio para ver as consultas.");
+process.exit(3);
 const key = apiKey();
 if (!key) { console.error("Chave ausente: grave BRAVE_SEARCH_API_KEY em .dev.vars.local (não cole a chave no chat)."); process.exit(2); }
 mkdirSync(DIR, { recursive: true });

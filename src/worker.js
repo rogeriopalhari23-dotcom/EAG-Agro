@@ -44,6 +44,7 @@ import * as people from "./people.js";
 import * as decisionReview from "./decision-review.js";
 import * as integrations from "./integrations.js";
 import * as rounds from "./rounds.js";
+import * as webDiscovery from "./web-discovery.js";
 import * as prospect from "./prospect/engine.js";
 import { exploreTick } from "./prospect/explore.js";
 import { readProvenance } from "./provenance.js";
@@ -250,6 +251,17 @@ async function route(request, env, rid, internalActor = null) {
   if (path === "/api/round-catalog" && method === "GET") return response(rounds.roundCatalog());
   if (path === "/api/geo/regions" && method === "GET") return response(await rounds.geoRegions(request, env));
   if (path === "/api/geo/municipalities" && method === "GET") return response(await rounds.geoMunicipalities(request, env));
+  // Busca web complementar (Brave): só com lacuna das fontes gratuitas e orçamento reservado; resultado não é gravado.
+  if (path === "/api/web-search/budget" && method === "GET") return response(await webDiscovery.budgetStatus(env));
+  const rws = path.match(/^\/api\/rounds\/([0-9a-f-]{36})\/web-search$/);
+  if (rws && method === "GET") return response(await webDiscovery.roundWebStatus(env, actor, rws[1]));
+  if (rws && method === "POST") return response(await webDiscovery.roundWebSearch(request, env, actor, rid, rws[1]));
+  const fws = path.match(/^\/api\/foreign-searches\/([^/]+)\/web-search(\/register)?$/);
+  if (fws && !fws[2] && method === "GET") return response(await webDiscovery.foreignWebStatus(env, actor, fws[1]));
+  if (fws && !fws[2] && method === "POST") return response(await webDiscovery.foreignWebSearch(request, env, actor, rid, fws[1]));
+  if (fws && fws[2] && method === "POST") return response(await webDiscovery.foreignWebRegister(request, env, actor, rid, fws[1]), 201);
+  const cpp = path.match(/^\/api\/companies\/([^/]+)\/public-profiles$/);
+  if (cpp && method === "POST") return response(await webDiscovery.companyPublicProfiles(request, env, actor, rid, cpp[1]));
   const rnd = path.match(/^\/api\/rounds\/([0-9a-f-]{36})(?:\/(area|osm-query|preflight-ack|candidates|run|decisions|register|export|annotations|existing))?$/);
   if (rnd) {
     const [, rid2, sub] = rnd;

@@ -6,6 +6,10 @@ import { AdapterError, fetchJson, httpError } from "./errors.js";
 
 export const BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
 const SOURCE = "Brave Search";
+// Países com índice regional na Brave (lista publicada na documentação da API; conferida na amostra só para BR, CL, DE,
+// ES e IT). Os demais vão como "ALL".
+export const BRAVE_COUNTRIES = new Set("AR AU AT BE BR CA CL DK FI FR DE HK IN ID IT JP KR MY MX NL NZ NO CN PL PT PH RU SA ZA ES SE CH TW TR GB US".split(" "));
+export const braveCountry = (iso2) => (BRAVE_COUNTRIES.has(String(iso2 ?? "").toUpperCase()) ? String(iso2).toUpperCase() : "ALL");
 
 export async function braveWebSearch({ q, country, searchLang, count = 10 }, { apiKey, fetchImpl = fetch, timeoutMs = 10000 } = {}) {
   if (!apiKey) throw new AdapterError("auth", `${SOURCE}: chave não configurada.`);
@@ -14,7 +18,8 @@ export async function braveWebSearch({ q, country, searchLang, count = 10 }, { a
   const u = new URL(BRAVE_ENDPOINT);
   u.searchParams.set("q", query);
   u.searchParams.set("count", String(Math.min(20, Math.max(1, count))));
-  if (country) u.searchParams.set("country", String(country).toUpperCase());
+  // País fora da lista aceita pela API vai sem filtro ("ALL"): quem chama avisa que o resultado pode ser de outro país.
+  if (country) u.searchParams.set("country", braveCountry(country));
   // A API recusa "pt" (422 na amostra de 22/10): português precisa da variante.
   if (searchLang) u.searchParams.set("search_lang", searchLang === "pt" ? "pt-br" : searchLang);
   u.searchParams.set("safesearch", "moderate");

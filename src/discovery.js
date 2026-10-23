@@ -15,7 +15,7 @@ import { decryptPii } from "./crypto.js";
 
 const SYSTEM_ID = "system-discovery";
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
-const SOURCE_LABEL = { de_coffee_assoc: "Deutscher Kaffeeverband — Kaffeekontakte", osm: "OpenStreetMap (Overpass)", fr_registry: "Registro oficial da França (API Recherche d'entreprises)", no_registry: "Registro oficial da Noruega (Brønnøysund)", cl_sag_lenaa: "SAG (Chile) — LENAA, fabricantes de alimentos para animais" };
+export const SOURCE_LABEL = { de_coffee_assoc: "Deutscher Kaffeeverband — Kaffeekontakte", osm: "OpenStreetMap (Overpass)", fr_registry: "Registro oficial da França (API Recherche d'entreprises)", no_registry: "Registro oficial da Noruega (Brønnøysund)", cl_sag_lenaa: "SAG (Chile) — LENAA, fabricantes de alimentos para animais" };
 const NACE_RE = /^\d{2}\.\d{2}$/;
 
 async function searchOf(env, actor, id, { open = false } = {}) {
@@ -346,6 +346,11 @@ async function discoverKaffeeverband(env, actor, rid, x, deps) {
     }
   } catch (e) {
     if (e?.name !== "AdapterError") throw e;
+    // Falha registrada como fonte consultada sem resultado confiável (como nas demais fontes) — nunca "nenhuma empresa".
+    await commit(env, [
+      s(env, "INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,query_text,result_count,api_calls,cost_usd,minutes,duration_ms,note,recorded_by) VALUES (?,?,?,'public_directory',?,0,?,0,0,?,?,?)", crypto.randomUUID(), x.id, SOURCE_LABEL.de_coffee_assoc, "busca ?s=Rohkaffee e ?s=Rösterei", calls, Date.now() - started, `FALHA: ${e.message}`, actor.id),
+      auditStatement(env, actor, rid, "foreign_search.discovery_failed", "foreign_search", x.id, { source: "de_coffee_assoc", kind: e.kind }),
+    ]);
     fail(503, "source_unavailable", `${e.message} Nada foi descartado; tente de novo mais tarde.`);
   }
   const runId = crypto.randomUUID();

@@ -158,6 +158,48 @@ const cfg2 = JSON.parse(await readFile(new URL("../docs/implementation/rodadas/e
 await api("/api/rounds", "POST", { name: "Rodada fictícia — soja, Rio Verde/GO, 150 km (rascunho)", config: { ...cfg2, id: "previa-soja" } });
 
 }
+// ---------- Busca web complementar (Brave) ----------
+// Esta prévia é o executor único da chave (WEB_SEARCH_EXECUTOR=1); wrangler dev e produção ficam sem busca web.
+// Demonstração: respostas FICTÍCIAS (domínios .invalid), nenhuma chamada sai. Modo real: chave de .dev.vars.local; o
+// consumo já registrado da chave (uso.json da amostra) é descontado no início, e cada chamada real é somada a ele ANTES
+// de sair (falha também conta). O orçamento continua o do código (900/mês); nada aqui o aumenta.
+const BRAVE_API = /^https:\/\/api\.search\.brave\.com\//;
+ctx.env.WEB_SEARCH_EXECUTOR = "1";
+const fakeBrave = (u) => {
+  const q = u.searchParams.get("q") ?? "";
+  const name = /"([^"]+)"/.exec(q)?.[1] ?? "Empresa";
+  const r = (title, url, description) => ({ title, url, description });
+  const results = /site:linkedin\.com\/in/.test(q)
+    ? [r(`Pessoa Fictícia A – Compras – ${name} | LinkedIn`, "https://www.linkedin.com/in/pessoa-ficticia-a", "Perfil fictício da prévia."), r("Pessoa Fictícia B – Supply Chain | LinkedIn", "https://www.linkedin.com/in/pessoa-ficticia-b", `Antes: ${name} (fictício).`), r("Pessoa Fictícia C – Vendas | LinkedIn", "https://www.linkedin.com/in/pessoa-ficticia-c", "Sem relação (fictício).")]
+    : [r("Importadora Exemplo (fictícia) — quem somos", "https://importadora-exemplo.invalid/quem-somos", "Resultado fictício da prévia."), r("Fábrica Exemplo (fictícia)", "https://fabrica-exemplo.invalid/", "Resultado fictício da prévia."), r("Diretório de fornecedores (fictício)", "https://www.europages.de/unternehmen/exemplo.html", "Diretório."), r("Notícia do setor (fictícia)", "https://noticias-exemplo.invalid/news/1", "Notícia fictícia.")];
+  return { query: { more_results_available: false }, web: { results } };
+};
+if (!REAL) {
+  ctx.env.BRAVE_SEARCH_API_KEY = "simulada-previa";
+  const prev = globalThis.fetch;
+  globalThis.fetch = (u, init) => (BRAVE_API.test(String(u)) ? Promise.resolve(Response.json(fakeBrave(new URL(String(u))))) : prev(u, init));
+} else {
+  const { existsSync, readFileSync: readSync, writeFileSync: writeSync } = await import("node:fs");
+  const vars = new URL("../.dev.vars.local", import.meta.url);
+  const line = existsSync(vars) ? readSync(vars, "utf8").split(/\r?\n/).find((l) => l.startsWith("BRAVE_SEARCH_API_KEY=")) : null;
+  const key = line ? line.slice("BRAVE_SEARCH_API_KEY=".length).trim().replace(/^"|"$/g, "") : "";
+  if (key) ctx.env.BRAVE_SEARCH_API_KEY = key;
+  const ledger = process.env.BRAVE_USO_ARQUIVO ?? `${process.env.LOCALAPPDATA ?? "."}/eag-compass-amostra-brave/uso.json`;
+  const readLedger = () => { try { return JSON.parse(readSync(ledger, "utf8")); } catch { return {}; } };
+  const month = new Date().toISOString().slice(0, 7);
+  DB.raw.prepare("INSERT INTO provider_budget(provider,day,used) VALUES ('brave',?,?) ON CONFLICT(provider,day) DO UPDATE SET used=MAX(used,excluded.used)").run(month, readLedger()[month] ?? 0);
+  console.log(`Busca web: ${key ? "chave presente" : "sem chave"}; consumo já registrado no mês descontado: ${readLedger()[month] ?? 0}.`);
+  const prev = globalThis.fetch;
+  globalThis.fetch = (u, init) => {
+    if (BRAVE_API.test(String(u))) {
+      const l = readLedger();
+      l[month] = (l[month] ?? 0) + 1;
+      writeSync(ledger, JSON.stringify(l));
+    }
+    return prev(u, init);
+  };
+}
+
 // Mercados compradores: EXTRATO da base pública já construída (lista mensal em produção, lida somente por leitura;
 // tests/fixtures/mercados-publicos.json, gerado por scripts/extrair-mercados-publicos.mjs). Dados agregados por país do
 // MDIC (exportações do Brasil) e da UN Comtrade (importações declaradas, origem Brasil), só nas subposições das
