@@ -1,47 +1,10 @@
 // Regras fixas da comparação "motor gratuito × busca web" (sem LLM). Funções puras: sinais no texto de um site,
 // consolidação em empresas únicas e agregação por par. Nenhum nome, URL ou resultado fica aqui: tudo chega por arquivo.
-import { VOCAB } from "../../src/web-discovery.js";
+// Regras de conferência do site: as mesmas do Compass (src/site-verification.js), sem cópia.
+import { rulesFor, countryOk, signals } from "../../src/site-verification.js";
 import { classifyResult } from "../../src/adapters/brave.js";
+export { rulesFor, countryOk, signals };
 
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const words = (phrases) => [...new Set(phrases.flatMap((p) => String(p).toLowerCase().split(/[\s,]+/)).filter((w) => w.length >= 5))];
-const anyOf = (list) => (list.length ? new RegExp(list.map(esc).join("|"), "i") : /$^/);
-
-// Vocabulário multilíngue, igual para os dois métodos: atividade (quem usa), uso (a mercadoria), compra, importação.
-export function rulesFor(commodity) {
-  const family = VOCAB.FAMILY[commodity];
-  if (!family) throw new Error(`Commodity sem vocabulário: ${commodity}`);
-  return {
-    activity: anyOf(words(Object.values(VOCAB.USER[family]))),
-    use: anyOf(words(Object.values(VOCAB.GOODS[commodity]))),
-    buy: /wir (kaufen|beziehen|importieren)|einkauf (de[sr]|von|unsere)|beschaffung|direct trade|direktimport|direkthandel|compramos|importamos|acquistiamo|importiamo|approvvigion|nous achetons|nous importons|sourcing|we (buy|source|import)|compra (de|e venda de) (grãos|milho|cereal)/i,
-    import: /\bimport(ieren|iert|eur|haus|iamo|atore|atori|azione|ateur|ateurs|adora|ador|amos|ação|ers?|ing)\b|direktimport/i,
-    trader: /handel(shaus)?\b|händler|trading|merchant|importador|importadora|importatore|importateur|distribuidor|grossista|mayorista|großhandel|négoce|négociant|comercializa/i,
-    coop: /cooperativa|genossenschaft|\beG\b|coopérative|coop\b/i,
-    brazil: /brasil|brazil|brasilien|brasile|brésil/i,
-    nonBuyer: /forum|magazin|blog|news|noticia|notícia|revista|maschinen|equipamentos|equipos|maquinaria|machinery|logistik|logística|spedition/i,
-  };
-}
-const ID = /\b(HR[AB])\s?\d{2,6}\b|\b[A-Z]{2}\s?\d{8,12}\b|p\.?\s?iva[^0-9]{0,12}\d{11}|\b(CIF|NIF)[^A-Z0-9]{0,6}[A-Z]-?\d{7}[0-9A-Z]\b|\b\d{1,2}\.\d{3}\.\d{3}-[\dkK]\b|\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/i;
-const TLD = { GB: "uk" };
-// País pelo domínio de topo ou pelo nome do país no idioma local ou em inglês (Intl, sem lista própria).
-export function countryOk(iso2, host, text) {
-  const tld = `.${(TLD[iso2] ?? iso2).toLowerCase()}`;
-  if (host.endsWith(tld)) return true;
-  const names = ["en", "pt", "es", "de", "it", "fr"].map((l) => { try { return new Intl.DisplayNames([l], { type: "region" }).of(iso2); } catch { return null; } }).filter(Boolean);
-  return anyOf([...new Set(names)].map((n) => n.toLowerCase())).test(text);
-}
-export function signals({ iso2, commodity, host, text, names = [] }) {
-  const r = rulesFor(commodity);
-  const ok = text.trim().length > 200;
-  if (!ok) return { reach: false };
-  const head = `${host} ${names.join(" ")} ${text.slice(0, 3000)}`;
-  return {
-    reach: true, country: countryOk(iso2, host, text), officialId: text.match(ID)?.[0]?.replace(/\s/g, "") ?? null,
-    activity: r.activity.test(text), use: r.use.test(text), buy: r.buy.test(text), import: r.import.test(text),
-    trader: r.trader.test(text), coop: r.coop.test(text), brazil: r.brazil.test(text), nonBuyer: r.nonBuyer.test(head),
-  };
-}
 // Nível por regra (a revisão manual, vinda de arquivo externo, prevalece): compatível exige site aberto, país,
 // atividade e uso; sem isso, inconclusiva. Ruído (não comprador) só com evidência no domínio/título/início do texto.
 export function levelOf(sig) {

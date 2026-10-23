@@ -1,7 +1,8 @@
-// Busca web complementar (Brave) — testes SIMULADOS: banco em memória, Brave e fontes gratuitas falsas, nada sai para a
-// rede. Cobre lacuna das fontes gratuitas, orçamento atômico (concorrência e retentativas), executor único, falhas,
-// resultado não gravado, registro só pela página original, reaproveitamento sem duplicar, relações por commodity e
-// perfis públicos inconclusivos.
+// Busca web complementar (Brave) — testes SIMULADOS: banco em memória, Brave, fontes gratuitas e sites falsos (domínios
+// .invalid, empresas fictícias); nada sai para a rede. Cobre: lacuna por segmento (mais de 10 candidatas gratuitas e um
+// segmento ainda descoberto), validação pendente, consulta repetida, orçamento atômico (concorrência e retentativas),
+// executor único, falhas, conferência automática do site, identidade (domínio compartilhado, outro país, mesmo
+// identificador), registro em lote com revisão por exceção, o que é gravado e perfis públicos inconclusivos.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { setup } from "./helpers/db.mjs";
 import { sources, keepCountries, tradeParams, driver } from "./helpers/trade.mjs";
 import { discover } from "../src/discovery.js";
 import * as wd from "../src/web-discovery.js";
+import { segmentsFor } from "../src/commodity-vocab.js";
 import { addPerson } from "../src/people.js";
 
 const admin = { tenant_id: "eag-internal", id: "system-admin", role: "admin" };
@@ -31,131 +33,184 @@ async function world(t, { executor = true, cap } = {}) {
   return { ...ctx, searchId: s.id, campaignId: sel.data.campaigns[0].id };
 }
 const overpass = (elements) => async () => new Response(JSON.stringify({ elements }), { status: 200 });
-const braveOk = (results, calls = []) => async (u, init) => {
-  calls.push({ url: String(u), token: init?.headers?.["X-Subscription-Token"] });
-  return Response.json({ web: { results } });
-};
-const RESULTS = [
-  { title: "Rösterei Beispiel (fictícia) — über uns", url: "https://roesterei-beispiel.invalid/ueber-uns", description: "Fictício." },
-  { title: "Rösterei Beispiel — Shop", url: "https://roesterei-beispiel.invalid/shop", description: "Mesmo site." },
-  { title: "Kaffee Verzeichnis", url: "https://www.europages.de/unternehmen/kaffee.html", description: "Diretório." },
-  { title: "Kaffee News", url: "https://kaffee-news.invalid/news/1", description: "Notícia." },
-];
+const roasters = (n) => Array.from({ length: n }, (_, i) => ({ type: "node", id: 100 + i, tags: { name: `Rösterei ${i} (fictícia)`, craft: "coffee_roaster", website: `https://roesterei-${i}.invalid` } }));
+const kvDown = async () => new Response("<html>fora do ar</html>", { status: 503 });
+// Fontes gratuitas já rodadas: 12 torrefações no mapa (mais de 10) e o diretório da associação com falha.
+async function freeSourcesRun(env, searchId, n = 12) {
+  await discover(req({ source: "osm" }), env, admin, "rid", searchId, { fetch: overpass(roasters(n)) });
+  await discover(req({ source: "de_coffee_assoc" }), env, admin, "rid", searchId, { fetch: kvDown }).catch(() => null);
+}
+const brave = (results, calls = []) => async (u) => { calls.push(String(u)); return Response.json({ web: { results } }); };
+const r = (title, url) => ({ title, url, description: "Descrição do resultado (fictícia, não deve ser gravada)." });
+// Sites fictícios: página inicial com link para o aviso legal.
+const page = (body, impressum) => `<html><body><nav><a href="/impressum">Impressum</a></nav>${body} ${"Texto institucional fictício. ".repeat(12)}</body></html>${impressum ? "" : ""}`;
+function sites(map) {
+  return async (u) => {
+    const url = String(u);
+    const key = Object.keys(map).find((k) => url.startsWith(k));
+    if (!key) throw new TypeError("rede bloqueada no teste");
+    const v = map[key];
+    if (v === "down") throw new TypeError("sem resposta");
+    return new Response(v, { status: 200, headers: { "content-type": "text/html" } });
+  };
+}
 const usedRow = (DB, provider = "brave") => DB.raw.prepare("SELECT used FROM provider_budget WHERE provider=? AND day=?").get(provider, AT.slice(0, 7))?.used ?? 0;
+const segOf = (st, key) => st.segments.find((g) => g.key === key);
 
-test("lacuna: busca web só depois das fontes gratuitas pertinentes; trader sem fonte gratuita é lacuna; muitas candidatas fecham a lacuna", async (t) => {
+test("lacuna por segmento: 12 torrefações gratuitas não cobrem importadores de café verde; validação pendente e consulta repetida bloqueiam", async (t) => {
   const { env, DB, searchId } = await world(t);
   const calls = [];
-  const web = (role) => wd.foreignWebSearch(req({ role }), env, admin, "rid", searchId, { fetch: braveOk(RESULTS, calls), now: () => AT });
-  await assert.rejects(web("processor"), (e) => e.code === "free_sources_first" && /Kaffeeverband|OpenStreetMap/.test(e.message));
-  assert.equal(calls.length, 0, "nada consultado antes das fontes gratuitas");
-  assert.equal(usedRow(DB), 0, "lacuna recusada não consome orçamento");
-  // Trader na Alemanha: nenhuma fonte gratuita cobre atacadistas → lacuna (regra geral, não o par).
-  const tr = await web("trader");
-  assert.equal(tr.items.length, 1, "um item por site corporativo");
-  assert.match(tr.gap, /nenhuma fonte gratuita/);
-  // Consumidoras: roda o mapa (o diretório também é pertinente).
-  await discover(req({ source: "osm" }), env, admin, "rid", searchId, { fetch: overpass([{ type: "node", id: 1, tags: { name: "Rösterei Eins", craft: "coffee_roaster", website: "https://eins.invalid" } }]) });
-  await assert.rejects(web("processor"), (e) => e.code === "free_sources_first" && /Kaffeeverband/.test(e.message));
-  await discover(req({ source: "de_coffee_assoc" }), env, admin, "rid", searchId, { fetch: async () => new Response("<html>erro</html>", { status: 503 }) }).catch(() => null);
-  const st = await wd.foreignWebStatus(env, admin, searchId);
-  assert.equal(st.roles.processor.allowed, true, "fonte que falhou conta como tentada; a lacuna continua");
-  assert.match(st.roles.processor.basis, /abaixo de 10/);
-  // Dez candidatas com site para conferir: sem lacuna.
+  const web = (segment) => wd.foreignWebSearch(req({ segment }), env, admin, "rid", searchId, { fetch: brave([], calls), siteFetch: sites({}), now: () => AT });
+  let st = await wd.foreignWebStatus(env, admin, searchId);
+  assert.equal(segOf(st, "roaster").code, "free_sources_first");
+  assert.equal(segOf(st, "trader").code, "free_sources_first", "o diretório também traz importadores: precisa rodar antes");
+  await assert.rejects(web("trader"), (e) => e.code === "free_sources_first");
+  assert.equal(calls.length + usedRow(DB), 0, "nada consultado nem reservado");
+  await freeSourcesRun(env, searchId, 12);
+  st = await wd.foreignWebStatus(env, admin, searchId);
+  assert.equal(segOf(st, "roaster").code, "no_gap", "torrefações cobertas (12 pertinentes com site)");
+  assert.equal(segOf(st, "roaster").pertinent, 12);
+  const tr = segOf(st, "trader");
+  assert.equal(tr.allowed, true, "importadores continuam descobertos apesar das 12 candidatas");
+  assert.equal(tr.pertinent, 0);
+  assert.match(tr.basis, /falharam/);
+  assert.match(tr.query.q, /Rohkaffee Import Großhandel/);
+  assert.match(segOf(st, "roaster").evidence.note, /qualificação, não de descoberta/);
+  await web("trader");
+  st = await wd.foreignWebStatus(env, admin, searchId);
+  assert.equal(segOf(st, "trader").code, "already_queried", "a mesma consulta não se repete");
+  await assert.rejects(web("trader"), (e) => e.code === "already_queried");
+  assert.equal(calls.length, 1);
+  // Diretório que respondeu, com perfis aguardando a validação automática: termine a validação antes da busca web.
   const run = DB.raw.prepare("SELECT id FROM foreign_search_sources WHERE search_id=? LIMIT 1").get(searchId).id;
-  for (let i = 0; i < 10; i++) DB.raw.prepare("INSERT INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,website,record_url) VALUES (?,?,?,'osm',?,'processor',?,?,'https://osm.invalid')").run(`c${i}`, searchId, run, `x${i}`, `Rösterei ${i}`, `https://r${i}.invalid`);
-  await assert.rejects(web("processor"), (e) => e.code === "no_gap");
+  DB.raw.prepare("INSERT INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,website,record_url) VALUES ('kv1',?,?,'de_coffee_assoc','kv-1','processor','Membro (fictício)','https://membro.invalid','https://kv.invalid')").run(searchId, run);
+  DB.raw.prepare("DELETE FROM foreign_search_sources WHERE source_label=?").run(wd.WEB_LABEL);
+  assert.equal(segOf(await wd.foreignWebStatus(env, admin, searchId), "trader").code, "validation_first");
 });
 
-test("resultado não é gravado; consulta, custo e lacuna ficam registrados; nada vira candidata sem a pessoa", async (t) => {
-  const { env, DB, searchId } = await world(t);
-  const before = DB.raw.prepare("SELECT (SELECT COUNT(*) FROM discovery_candidates) a,(SELECT COUNT(*) FROM companies) b,(SELECT COUNT(*) FROM research_cache) c").get();
-  const r = await wd.foreignWebSearch(req({ role: "trader" }), env, admin, "rid", searchId, { fetch: braveOk(RESULTS), now: () => AT });
-  assert.deepEqual(r.noise, { directory: 1, news: 1 });
-  assert.equal(r.items[0].stage, "candidata a validar — abrir a página original");
-  assert.match(r.notice, /não são gravados/);
-  assert.deepEqual(DB.raw.prepare("SELECT (SELECT COUNT(*) FROM discovery_candidates) a,(SELECT COUNT(*) FROM companies) b,(SELECT COUNT(*) FROM research_cache) c").get(), before);
-  const src = DB.raw.prepare("SELECT * FROM foreign_search_sources WHERE source_label=?").get(wd.WEB_LABEL);
-  assert.deepEqual([src.source_kind, src.api_calls, src.cost_usd, src.result_count], ["web_research", 1, 0.005, 4]);
-  assert.match(src.query_text, /Rohkaffee Import Großhandel \(país DE, idioma de\)/);
-  const dump = JSON.stringify(DB.raw.prepare("SELECT * FROM foreign_search_sources").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM audit_log").all());
-  assert.ok(!dump.includes("Rösterei Beispiel") && !dump.includes("roesterei-beispiel"), "títulos e sites do resultado não ficam no banco");
+test("segmentos por família: farelo só para ração; milho também amido e destilaria; atividade reconhecida por segmento", () => {
+  assert.deepEqual(segmentsFor("soy_meal").map((x) => x.key), ["feed_mill", "trader"]);
+  assert.deepEqual(segmentsFor("corn").map((x) => x.key), ["feed_mill", "starch_mill", "distillery", "trader"]);
+  const [feed, starch] = segmentsFor("corn");
+  assert.ok(feed.match.test("industrial=feed Fábrica fictícia"));
+  assert.ok(!starch.match.test("industrial=feed Fábrica fictícia"), "fábrica de ração não cobre amido");
+  assert.equal(wd.segmentGap({ label: "x", sources: [], pertinent: 0 }).basis, "nenhuma fonte gratuita cobre este segmento");
+  assert.equal(wd.segmentGap({ label: "x", sources: [{ attempted: true }], pertinent: 5 }).code, "no_gap");
+  const db = setup();
+  for (const c of db.DB.raw.prepare("SELECT DISTINCT commodity FROM products").all().map((x) => x.commodity))
+    for (const g of segmentsFor(c))
+      for (const iso2 of ["DE", "IT", "CL", "ES", "FR", "NL", "BR", "US", "KE"]) assert.ok(wd.segmentQuery({ iso2, segment: g }).q.length > 3, `${c}/${g.key}/${iso2}`);
+  db.close();
 });
 
-test("orçamento: reserva atômica antes de cada chamada, inclusive simultâneas; desconta o consumo já registrado; teto nunca passa de 900", async (t) => {
+test("orçamento: reserva atômica (simultâneas), desconta o consumo já registrado, teto nunca passa de 900; retentativa consome e o limite barra antes da chamada", async (t) => {
   const { env, DB, searchId } = await world(t, { cap: 5 });
-  DB.raw.prepare("INSERT INTO provider_budget(provider,day,used) VALUES ('brave',?,3)").run(AT.slice(0, 7)); // consumo já registrado da chave
-  const calls = [];
+  DB.raw.prepare("INSERT INTO provider_budget(provider,day,used) VALUES ('brave',?,3)").run(AT.slice(0, 7));
   const out = await Promise.allSettled([1, 2, 3, 4, 5].map(() => wd.reserve(env, { at: AT })));
   assert.equal(out.filter((x) => x.value?.ok).length, 2, "só cabem 2 das 5 reservas simultâneas");
-  assert.equal(usedRow(DB), 5);
-  await assert.rejects(wd.foreignWebSearch(req({ role: "trader" }), env, admin, "rid", searchId, { fetch: braveOk(RESULTS, calls), now: () => AT }), (e) => e.code === "web_search_budget_exhausted");
-  assert.equal(calls.length, 0, "sem reserva, nada sai");
-  assert.equal(usedRow(DB, `brave:search:${searchId}:trader`), 0, "limite do contexto devolvido quando o mensal recusa");
-  assert.equal(wd.monthlyCap({ BRAVE_MONTHLY_CAP: "5000" }), 900, "o código não aceita orçamento maior");
-  assert.equal(wd.monthlyCap({}), 900);
-});
-
-test("falha e retentativa: cada tentativa consome; o limite do contexto barra a terceira antes da chamada; falha nunca vira lista vazia", async (t) => {
-  const { env, DB, searchId } = await world(t);
+  assert.equal(wd.monthlyCap({ BRAVE_MONTHLY_CAP: "5000" }), 900);
+  await freeSourcesRun(env, searchId);
+  const calls = [];
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([], calls), now: () => AT }), (e) => e.code === "web_search_budget_exhausted");
+  assert.equal(calls.length, 0);
+  assert.equal(usedRow(DB, `brave:search:${searchId}:trader`), 0, "limite do segmento devolvido quando o mensal recusa");
+  env.BRAVE_MONTHLY_CAP = "900";
   let n = 0;
   const flaky = async () => { n++; return new Response("{}", { status: 503 }); };
-  const web = () => wd.foreignWebSearch(req({ role: "trader" }), env, admin, "rid", searchId, { fetch: flaky, now: () => AT });
+  const web = () => wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: flaky, now: () => AT });
   await assert.rejects(web(), (e) => e.code === "web_search_unavailable" && /contada no orçamento/.test(e.message));
   await assert.rejects(web(), (e) => e.code === "web_search_unavailable");
   await assert.rejects(web(), (e) => e.code === "web_search_scope_limit");
   assert.equal(n, 2, "a terceira tentativa não sai");
-  assert.equal(usedRow(DB), 2);
-  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_sources WHERE source_label=? AND note LIKE 'FALHA:%'").get(wd.WEB_LABEL).n, 2);
-  const nb = await world(t);
-  await assert.rejects(wd.foreignWebSearch(req({ role: "trader" }), nb.env, admin, "rid", nb.searchId, { fetch: async () => new Response("{}", { status: 402 }), now: () => AT }), (e) => e.code === "web_search_no_balance");
+  assert.equal(segOf(await wd.foreignWebStatus(env, admin, searchId), "trader").allowed, true, "falha não conta como consulta feita");
 });
 
-test("executor único: sem a marca do executor (ou sem chave) a busca web fica desligada e não reserva nada", async (t) => {
+test("executor único: sem a marca do executor a busca web fica desligada e não reserva nada", async (t) => {
   const { env, DB, searchId } = await world(t, { executor: false });
   env.BRAVE_SEARCH_API_KEY = "chave-presente-em-outro-processo";
-  await assert.rejects(wd.foreignWebSearch(req({ role: "trader" }), env, admin, "rid", searchId, { fetch: braveOk(RESULTS) }), (e) => e.code === "web_search_not_configured");
+  await freeSourcesRun(env, searchId);
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([]) }), (e) => e.code === "web_search_not_configured");
   assert.equal(usedRow(DB), 0);
-  assert.equal((await wd.budgetStatus(env)).configured, false);
 });
 
-test("registro: só pela página original conferida; mesmo site reaproveita a empresa; nome parecido nunca funde; relação por commodity sem transferir confirmações", async (t) => {
+const DE = (name, extra = "") => `${name} · Hafenstraße 1, 20457 Hamburg, Deutschland. ${extra}`;
+const SITES = {
+  "https://alfa.invalid/impressum": page(DE("Kaffeeimport Alfa GmbH", "Registergericht Hamburg HRB 99001. USt-IdNr.: DE123456789")),
+  "https://alfa.invalid/": page(DE("Kaffeeimport Alfa", "Rohkaffee-Großhandel: wir importieren Rohkaffee aus Brasilien und Äthiopien für Röstereien.")),
+  "https://grupo.invalid/": page(DE("Grupo Kaffee Handel GmbH", "Großhandel mit Rohkaffee.")),
+  "https://ohne.invalid/": page(DE("Ohne Rechtsform", "Großhandel mit Rohkaffee.")),
+  "https://down.invalid/": "down",
+  "https://bestand.invalid/": page(DE("Bestand Kaffee GmbH", "USt-IdNr.: DE999999999. Großhandel mit Rohkaffee.")),
+  "https://frgruppe.invalid/": page(DE("Frgruppe Kaffee GmbH", "Großhandel mit Rohkaffee.")),
+};
+const RESULTS = [
+  r("Resultado de busca Alfa (não gravar)", "https://alfa.invalid/produkte/rohkaffee?ref=busca"),
+  r("Grupo", "https://grupo.invalid/x"), r("Ohne", "https://ohne.invalid/"), r("Down", "https://down.invalid/"),
+  r("Bestand", "https://bestand.invalid/"), r("FR", "https://frgruppe.invalid/"),
+  r("Verzeichnis", "https://www.europages.de/unternehmen/kaffee.html"), r("News", "https://kaffee-news.invalid/news/1"),
+];
+
+test("conferência automática e registro em lote: só o domínio vem da busca; identidade ambígua, outro país e falta de razão social vão para revisão; mesmo identificador relaciona sem alterar o cadastro", async (t) => {
   const { env, api, DB, searchId } = await world(t);
-  const reg = (body) => wd.foreignWebRegister(req({ role: "trader", ...body }), env, admin, "rid", searchId);
-  const base = { name: "Kaffeehandel Beispiel (fictícia)", website: "https://kaffeehandel-beispiel.invalid/", sourceUrl: "https://kaffeehandel-beispiel.invalid/ueber-uns", activityText: "Importa e vende café verde (fictício)" };
-  await assert.rejects(reg(base), (e) => e.code === "original_page_not_verified");
-  await assert.rejects(reg({ ...base, verifiedOnOriginalPage: true, sourceUrl: "https://search.brave.com/search?q=x" }), (e) => e.code === "not_original_page");
-  await assert.rejects(reg({ ...base, verifiedOnOriginalPage: true, sourceUrl: "https://www.europages.de/x" }), (e) => e.code === "not_original_page", "diretório não é página original");
-  await assert.rejects(reg({ ...base, verifiedOnOriginalPage: true, sourceUrl: "https://outro.invalid/" }), (e) => e.code === "source_site_mismatch");
-  const r1 = await reg({ ...base, verifiedOnOriginalPage: true });
-  assert.equal(r1.reused, false);
-  assert.match(r1.stage, /não verificados/);
-  const c = DB.raw.prepare("SELECT * FROM companies WHERE id=?").get(r1.companyId);
-  assert.match(c.source_label, /Página da própria empresa/);
-  assert.equal(c.source_url, base.sourceUrl);
-  assert.deepEqual(DB.raw.prepare("SELECT DISTINCT status FROM company_conditions WHERE company_id=?").all(r1.companyId).map((x) => x.status), ["pending"]);
-  assert.equal(DB.raw.prepare("SELECT profile_class FROM buyer_profiles WHERE company_id=?").get(r1.companyId).profile_class, "trader_distributor");
-  // Outra commodity já confirmada na mesma empresa: continua como está, e nada passa para o café.
-  DB.raw.prepare("UPDATE company_conditions SET product_id='product-03' WHERE company_id=?").run(r1.companyId);
-  DB.raw.prepare("INSERT INTO evidence(id,tenant_id,company_id,category,evidence_type,reference,consulted_at,validation_status,created_by,product_id) VALUES ('ev-outra','eag-internal',?,'business','company_document','Documento fictício',?,'valid','system-admin','product-03')").run(r1.companyId, AT);
-  DB.raw.prepare("UPDATE company_conditions SET status='confirmed',evidence_id='ev-outra' WHERE company_id=? AND condition='buys_commodity'").run(r1.companyId);
-  // Mesmo site (outra página): reaproveita, não duplica.
-  const r2 = await reg({ ...base, name: "Outro nome qualquer", sourceUrl: "https://kaffeehandel-beispiel.invalid/kontakt", verifiedOnOriginalPage: true });
-  assert.deepEqual([r2.companyId, r2.reused], [r1.companyId, true]);
-  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM companies").get().n, 1);
-  const conds = DB.raw.prepare("SELECT product_id,condition,status FROM company_conditions WHERE company_id=? ORDER BY product_id,condition").all(r1.companyId);
-  assert.ok(conds.filter((x) => x.product_id === "product-05").every((x) => x.status === "pending"), "café: tudo pendente");
-  assert.equal(conds.find((x) => x.product_id === "product-03" && x.condition === "buys_commodity").status, "confirmed", "a outra commodity não muda");
+  await freeSourcesRun(env, searchId);
+  // Cadastros existentes (fictícios): um com o mesmo site do grupo; um com o mesmo IVA e outra commodity confirmada;
+  // um em outro país com o mesmo domínio.
+  const mk = (legalName, countryCode, extra = {}) => api("/api/companies", "POST", { legalName, countryCode, sourceLabel: "Teste (fictício)", ...extra }).then((x) => x.data.id);
+  const grupo = await mk("Grupo Kaffee Holding GmbH (fictícia)", "DE");
+  DB.raw.prepare("UPDATE companies SET website='https://grupo.invalid/' WHERE id=?").run(grupo);
+  const bestand = await mk("Bestand Kaffee GmbH", "DE", { registrationId: "DE999999999", registrationIdType: "VAT" });
+  DB.raw.prepare("UPDATE companies SET website='https://outro-site.invalid/' WHERE id=?").run(bestand);
+  DB.raw.prepare("INSERT INTO company_conditions(tenant_id,company_id,product_id,condition,status,updated_by) VALUES ('eag-internal',?,'product-03','buys_commodity','pending','system-admin')").run(bestand);
+  const fr = await mk("Frgruppe SAS (fictícia)", "FR");
+  DB.raw.prepare("UPDATE companies SET website='https://frgruppe.invalid/' WHERE id=?").run(fr);
+  const before = DB.raw.prepare("SELECT legal_name,website,registration_id,registration_id_type,source_label FROM companies WHERE id=?").get(bestand);
+
+  const deps = { fetch: brave(RESULTS), siteFetch: sites(SITES), now: () => AT };
+  const res = await wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, deps);
+  assert.deepEqual(res.noise, { directory: 1, news: 1 });
+  const v = (host) => res.items.find((x) => x.host === host).verification;
+  assert.equal(v("alfa.invalid").status, "ready", JSON.stringify(v("alfa.invalid").reasons));
+  assert.deepEqual(v("alfa.invalid").legalName, { name: "Kaffeeimport Alfa GmbH", url: "https://alfa.invalid/impressum" });
+  assert.deepEqual(v("alfa.invalid").ids.map((x) => `${x.type} ${x.id}`), ["HRB 99001", "VAT DE123456789"]);
+  assert.ok(v("alfa.invalid").pages.every((p) => !p.url.includes("ref=busca")), "o link profundo do resultado não é aberto");
+  assert.match(v("grupo.invalid").reasons.join(" "), /mesmo site de empresa cadastrada/);
+  assert.match(v("ohne.invalid").reasons.join(" "), /razão social não encontrada/);
+  assert.equal(v("down.invalid").status, "unreachable");
+  assert.equal(v("bestand.invalid").identity.decision, "same_company");
+  assert.match(v("frgruppe.invalid").reasons.join(" "), /outro país/);
+  assert.deepEqual(res.counts, { ready: 2, review: 3, unreachable: 1 });
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_candidates WHERE search_id=?").get(searchId).n, 0, "a busca não registra nada sozinha");
+
+  // Lote: um envio com todos os domínios; só as sem pendência entram.
+  const reg = (items) => wd.foreignWebRegister(req({ segment: "trader", items }), env, admin, "rid", searchId, deps);
+  const out = await reg(res.items.map((x) => ({ origin: x.origin })));
+  assert.deepEqual(out.counts, { registered: 1, linked: 1, review: 3, unreachable: 1, rejected: 0 });
+  const alfa = DB.raw.prepare("SELECT * FROM companies WHERE website='https://alfa.invalid/'").get();
+  assert.deepEqual([alfa.legal_name, alfa.registration_id_type, alfa.registration_id, alfa.source_url], ["Kaffeeimport Alfa GmbH", "VAT", "DE123456789", "https://alfa.invalid/impressum"]);
+  assert.match(alfa.source_label, /lido pelo Compass/);
+  assert.match(alfa.activity_text, /importadores e traders de café verde: ".*importieren Rohkaffee/);
+  assert.equal(alfa.activity_source, "Site da própria empresa, lido pelo Compass em 2026-10-23 (domínio encontrado por busca web complementar): https://alfa.invalid/");
+  const ev = DB.raw.prepare("SELECT * FROM evidence WHERE company_id=?").all(alfa.id);
+  assert.ok(ev.length >= 1 && ev.every((e) => e.validation_status === "pending" && e.evidence_type === "self_declaration"), "declaração do site é sinal pendente");
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM company_conditions WHERE company_id=? AND status<>'pending'").get(alfa.id).n, 0, "nada confirmado");
+  const dump = JSON.stringify(DB.raw.prepare("SELECT * FROM companies").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM evidence").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM foreign_search_sources").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM audit_log").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM foreign_search_candidates").all()) + JSON.stringify(DB.raw.prepare("SELECT * FROM buyer_profiles").all());
+  assert.ok(!dump.includes("Resultado de busca") && !dump.includes("ref=busca") && !dump.includes("não deve ser gravada"), "nada do resultado da busca é gravado");
+  // Mesmo IVA: relação com o café, cadastro e outra commodity intactos.
+  assert.deepEqual(DB.raw.prepare("SELECT legal_name,website,registration_id,registration_id_type,source_label FROM companies WHERE id=?").get(bestand), before);
+  assert.deepEqual(DB.raw.prepare("SELECT product_id,status FROM company_conditions WHERE company_id=? AND condition='buys_commodity' ORDER BY product_id").all(bestand).map((x) => `${x.product_id}:${x.status}`), ["product-03:pending", "product-05:pending"]);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM contact_products").get().n, 0, "nenhum decisor criado ou transferido");
-  // Nome parecido em outro site: pendência para a pessoa; só cria com confirmação explícita.
-  await assert.rejects(reg({ ...base, name: "Kaffeehandel Beispiel GmbH (fictícia)", website: "https://beispiel-zwei.invalid/", sourceUrl: "https://beispiel-zwei.invalid/", verifiedOnOriginalPage: true }), (e) => e.code === "possible_duplicate");
-  const r3 = await reg({ ...base, name: "Kaffeehandel Beispiel GmbH (fictícia)", website: "https://beispiel-zwei.invalid/", sourceUrl: "https://beispiel-zwei.invalid/", verifiedOnOriginalPage: true, confirmDistinct: true });
-  assert.notEqual(r3.companyId, r1.companyId);
-  const s = (await api(`/api/foreign-searches/${searchId}`)).data;
-  assert.ok(JSON.stringify(s).includes("Kaffeehandel Beispiel"), "empresa aparece na busca como encontrada");
+  // Revisão por exceção: só as pendências pedem decisão, com motivo.
+  await assert.rejects(reg([{ origin: "https://grupo.invalid/", review: { decision: "new" } }]), (e) => e.code === "invalid_field");
+  const g2 = await reg([{ origin: "https://grupo.invalid/", review: { decision: "new", note: "Aviso legal mostra outra pessoa jurídica do grupo (fictício)" } }]);
+  assert.equal(g2.counts.registered, 1);
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM companies WHERE website='https://grupo.invalid/'").get().n, 2, "mesmo domínio, duas empresas: nada fundido");
+  const o2 = await reg([{ origin: "https://ohne.invalid/", review: { decision: "new", legalName: "Ohne Rechtsform Kaffee GmbH (fictícia)", note: "Razão social conferida no aviso legal (fictício)" } }]);
+  assert.equal(o2.counts.registered, 1);
+  const f2 = await reg([{ origin: "https://frgruppe.invalid/", review: { decision: "link", companyId: fr, note: "teste" } }]).catch((e) => e);
+  assert.equal(f2.code, "company_other_country", "relação não passa de um país para outro");
 });
 
-test("perfis públicos: nome exato e termos locais; título com a empresa é só possível correspondência; descrição é inconclusiva; nada gravado", async (t) => {
+test("perfis públicos: nome exato e termos locais; título é só possível correspondência; nada gravado; registro só com dados copiados do perfil", async (t) => {
   const { env, DB, api } = await world(t);
   const co = (await api("/api/companies", "POST", { legalName: "Kaffeehandel Beispiel GmbH", countryCode: "DE", sourceLabel: "Teste" })).data.id;
   const calls = [];
@@ -165,57 +220,43 @@ test("perfis públicos: nome exato e termos locais; título com a empresa é só
     { title: "Pessoa C – Vertrieb | LinkedIn", url: "https://de.linkedin.com/in/pessoa-c", description: "Outra empresa" },
     { title: "Kaffeehandel Beispiel | LinkedIn", url: "https://de.linkedin.com/company/kaffeehandel-beispiel", description: "Página da empresa" },
   ];
-  const r = await wd.companyPublicProfiles(req({}), env, admin, "rid", co, { fetch: braveOk(res, calls), now: () => AT });
-  const q = decodeURIComponent(new URL(calls[0].url).searchParams.get("q"));
-  assert.match(q, /^site:linkedin\.com\/in "Kaffeehandel Beispiel" \(/, "nome exato, sem a forma jurídica");
-  assert.match(q, /"Einkauf"/, "termos de compras do idioma do país");
-  assert.deepEqual(r.counts, { possibleMatch: 1, inconclusive: 1, noMatch: 1 });
-  assert.equal(r.items.length, 3, "página de empresa não é perfil");
-  const a = r.items.find((x) => x.match === "possible_match");
-  assert.deepEqual([a.person, a.headline], ["Pessoa A", "Einkauf – Kaffeehandel Beispiel"]);
-  assert.ok(a.uncertainties.some((u) => /vínculo atual não confirmado/.test(u)));
-  assert.ok(r.items.find((x) => x.match === "inconclusive").uncertainties[0].includes("emprego anterior"));
-  assert.ok(r.source.includes("sem acesso ao LinkedIn"));
-  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_candidates").get().n, 0, "nada gravado");
-  // Usar a sugestão: só com o perfil aberto (linkedin.com/in) e conferido; entra a validar, sem autoridade.
-  const add = (body) => addPerson(req({ name: "Pessoa A", title: "Einkauf", sourceKind: "linkedin_manual", sourceUrl: a.url, origin: "web_search", ...body }), env, admin, "rid", co);
+  const out = await wd.companyPublicProfiles(req({}), env, admin, "rid", co, { fetch: brave(res, calls), now: () => AT });
+  const q = decodeURIComponent(new URL(calls[0]).searchParams.get("q"));
+  assert.match(q, /^site:linkedin\.com\/in "Kaffeehandel Beispiel" \(/);
+  assert.match(q, /"Einkauf"/);
+  assert.deepEqual(out.counts, { possibleMatch: 1, inconclusive: 1, noMatch: 1 });
+  assert.ok(out.items.find((x) => x.match === "inconclusive").uncertainties[0].includes("emprego anterior"));
+  assert.match(out.notice, /copie dele/);
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_candidates").get().n, 0);
+  const add = (body) => addPerson(req({ name: "Pessoa A (copiada do perfil)", title: "Einkauf", sourceKind: "linkedin_manual", sourceUrl: "https://de.linkedin.com/in/pessoa-a", origin: "web_search", ...body }), env, admin, "rid", co);
   await assert.rejects(add({}), (e) => e.code === "original_page_not_verified");
   await assert.rejects(add({ verifiedOnOriginalPage: true, sourceUrl: "https://search.brave.com/x" }), (e) => e.code === "not_original_page");
   await add({ verifiedOnOriginalPage: true });
   const ppl = (await api(`/api/companies/${co}/people`)).data.people[0];
-  assert.equal(ppl.status, "to_validate");
-  assert.equal(ppl.states.purchase, "responsabilidade de compra pendente");
-  // Limite por empresa no mês (3 consultas).
-  await wd.companyPublicProfiles(req({}), env, admin, "rid", co, { fetch: braveOk(res), now: () => AT });
-  await wd.companyPublicProfiles(req({}), env, admin, "rid", co, { fetch: braveOk(res), now: () => AT });
-  await assert.rejects(wd.companyPublicProfiles(req({}), env, admin, "rid", co, { fetch: braveOk(res), now: () => AT }), (e) => e.code === "web_search_scope_limit");
+  assert.deepEqual([ppl.status, ppl.states.purchase, ppl.states.title], ["to_validate", "responsabilidade de compra pendente", "cargo não verificado"]);
 });
 
-test("rodada: mesma regra de lacuna (fontes da configuração primeiro); registro pela pesquisa assistida só com página original", async (t) => {
-  const { env, api } = await world(t);
+test("rodada: lacuna por segmento da configuração; conferência automática; registro pela pesquisa assistida com a página lida pelo Compass", async (t) => {
+  const { env, api, DB } = await world(t);
   const cfg = JSON.parse(readFileSync(new URL("../docs/implementation/rodadas/exemplos/soja-rio-verde-150km.json", import.meta.url), "utf8"));
-  const rid = (await api("/api/rounds", "POST", { name: "Rodada de teste (fictícia)", config: { ...cfg, id: "teste-web" } })).data.id;
-  const st = await wd.roundWebStatus(env, admin, rid);
-  assert.equal(st.gap.allowed, false);
-  assert.equal(st.gap.code, "free_sources_first");
-  assert.ok(st.query.q.includes("esmagadora"), "consulta pelo segmento da configuração, sem vocabulário fixo do par");
-  await assert.rejects(wd.roundWebSearch(req(), env, admin, "rid", rid, { fetch: braveOk(RESULTS) }), (e) => e.code === "free_sources_first");
-  const bad = await api(`/api/rounds/${rid}/candidates`, "POST", { intake: "assisted", candidate: { name: "Candidata web (fictícia)", sourceUrl: "https://www.google.com/search?q=x", origin: "web_search", verifiedOnOriginalPage: true } });
+  const blocked = (await api("/api/rounds", "POST", { name: "Rodada de teste (fictícia)", config: { ...cfg, id: "teste-web" } })).data.id;
+  const st = await wd.roundWebStatus(env, admin, blocked);
+  assert.ok(st.segments.length >= 1 && st.segments.every((g) => g.code === "free_sources_first"));
+  const open = (await api("/api/rounds", "POST", { name: "Rodada só com a Receita (fictícia)", config: { ...cfg, id: "teste-web-2", sources: cfg.sources.filter((x) => x.id === "br-cnpj-ws") } })).data.id;
+  const st2 = await wd.roundWebStatus(env, admin, open);
+  const seg = st2.segments[0];
+  assert.equal(seg.allowed, true);
+  assert.equal(seg.basis, "nenhuma fonte gratuita cobre este segmento");
+  const SITE = { "https://esmagadora.invalid/": page("Esmagadora Exemplo Ltda · CNPJ 11.222.333/0001-81 · Rio Verde, Goiás, Brasil. Esmagadora de soja em grão; compra de grãos dos produtores.") };
+  const deps = { fetch: brave([r("Esmagadora (fictícia)", "https://esmagadora.invalid/x")]), siteFetch: sites(SITE), now: () => AT };
+  const res = await wd.roundWebSearch(req({ segment: seg.key }), env, admin, "rid", open, deps);
+  assert.equal(res.items[0].verification.legalName?.name, "Esmagadora Exemplo Ltda", JSON.stringify(res.items[0].verification));
+  const out = await wd.roundWebRegister(req({ segment: seg.key, items: [{ origin: "https://esmagadora.invalid/" }] }), env, admin, "rid", open, deps);
+  assert.equal(out.counts.registered, 1, JSON.stringify(out.results));
+  const c = JSON.parse(DB.raw.prepare("SELECT payload_json FROM round_candidates WHERE round_id=?").get(open).payload_json);
+  assert.deepEqual([c.name, c.registrationId, c.sources[0].url, c.hints.segment], ["Esmagadora Exemplo Ltda", "11222333000181", "https://esmagadora.invalid/", seg.key]);
+  assert.equal(c.evidence[0].strength, "own_source");
+  // Pesquisa assistida manual vinda da busca web continua exigindo a página original.
+  const bad = await api(`/api/rounds/${open}/candidates`, "POST", { intake: "assisted", candidate: { name: "Manual (fictícia)", sourceUrl: "https://www.google.com/search?q=x", origin: "web_search", verifiedOnOriginalPage: true } });
   assert.equal(bad.data.error.code, "not_original_page");
-  const ok = await api(`/api/rounds/${rid}/candidates`, "POST", { intake: "assisted", candidate: { name: "Candidata web (fictícia)", sourceUrl: "https://candidata.invalid/quem-somos", origin: "web_search", verifiedOnOriginalPage: true } });
-  assert.equal(ok.status, 201);
-});
-
-test("consulta de descoberta: regra única por família de produto e idioma do país, para todas as commodities do catálogo", async (t) => {
-  const { DB } = setup();
-  const codes = DB.raw.prepare("SELECT DISTINCT commodity FROM products").all().map((x) => x.commodity);
-  for (const commodity of codes)
-    for (const role of ["processor", "trader"])
-      for (const iso2 of ["DE", "IT", "CL", "ES", "FR", "NL", "BR", "US", "KE"]) {
-        const q = wd.discoveryQuery({ iso2, commodity, role });
-        assert.ok(q && q.q.length > 3, `${commodity}/${role}/${iso2}`);
-      }
-  assert.equal(wd.discoveryQuery({ iso2: "IT", commodity: "coffee", role: "trader" }).lang, "it");
-  assert.match(wd.discoveryQuery({ iso2: "KE", commodity: "corn", role: "processor" }).notes.join(" "), /índice regional/);
-  assert.equal(wd.discoveryQuery({ iso2: "DE", commodity: "inexistente", role: "processor" }), null);
 });

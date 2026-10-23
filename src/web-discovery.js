@@ -1,15 +1,19 @@
 // Busca web complementar (Brave Search) para descoberta de empresas e para perfis públicos de pessoas.
-// Regra única para todas as commodities e mercados:
-//  1. as fontes gratuitas pertinentes rodam primeiro; a busca web só é liberada quando há LACUNA (nenhuma fonte gratuita
-//     cobre o contexto, as que cobrem falharam, ou trouxeram menos de GAP_MIN candidatas com site para conferir);
-//  2. cada chamada reserva antes, de forma atômica, uma unidade no orçamento mensal (teto MONTHLY_CAP_MAX, nunca maior)
-//     e no limite do contexto (busca, rodada ou empresa); falha também consome; sem reserva, nada sai;
-//  3. o resultado é SÓ para revisão: nada da resposta da Brave é gravado (o direito de armazenamento do plano não foi
-//     confirmado — docs/implementation/revisao-2026-10-22/INTEGRACAO-BRAVE.md). Grava-se apenas a consulta feita, a contagem e o custo;
-//  4. para virar candidata, a pessoa abre a página ORIGINAL e registra o que conferiu (nome, site, atividade), com essa
-//     página como fonte. Título de busca, diretório ou cadastro industrial nunca provam compra, importação do Brasil ou
-//     aceitação de GMO.
-// Sem LLM: consultas montadas por regra, classificação do domínio por lista (src/adapters/brave.js).
+// Regra única para todas as commodities e mercados (docs/implementation/revisao-2026-10-22/INTEGRACAO-BRAVE.md):
+//  1. LACUNA POR SEGMENTO: cada segmento comercial procurado (src/commodity-vocab.js; nas rodadas, os segmentos da
+//     configuração) é avaliado sozinho. A busca web só sai para um segmento quando as fontes gratuitas que o cobrem já
+//     rodaram (e a validação automática delas terminou) e ainda há menos de SEGMENT_MIN candidatas PERTINENTES ao
+//     segmento (mesmo papel, atividade reconhecida, site para conferir, não descartada) — ou nenhuma fonte o cobre, ou
+//     as que cobrem falharam. Muitas torrefações não cobrem importadores; achar fábricas de ração não comprova compra:
+//     a comprovação é etapa de qualificação e aparece à parte. A mesma consulta bem-sucedida não se repete.
+//  2. Cada chamada reserva antes, de forma atômica, uma unidade no orçamento mensal (teto MONTHLY_CAP_MAX, nunca maior)
+//     e no limite do segmento; falha também consome; sem reserva, nada sai. Executor único (prévia local).
+//  3. Da resposta da Brave só o DOMÍNIO é usado: o Compass abre a página inicial do domínio e páginas internas dela
+//     (src/site-verification.js) e confere por regra país, identificador, razão social, atividade e declarações.
+//     Título, descrição, link profundo e posição do resultado nunca são gravados (direito de armazenamento não confirmado).
+//  4. Revisão por exceção: candidatas sem pendência entram em lote como "empresa encontrada"; ambiguidade de identidade,
+//     país, atividade ou razão social vai para decisão humana. Nada confirma compra, importação do Brasil, GMO, vínculo
+//     ou poder de decisão.
 import { bodyJson, fail, str, oneOf, url, requireRole, WRITE_ROLES } from "./http.js";
 import { statement as s, commit, company, product, auditStatement, now } from "./store.js";
 import { braveWebSearch, classifyResult, braveCountry } from "./adapters/brave.js";
@@ -19,14 +23,19 @@ import { SOURCE_LABEL } from "./discovery.js";
 import { ensureForeignCompany, normalizeName } from "./foreign-companies.js";
 import { icpStatus } from "./profiles.js";
 import { SOURCE_CATALOG } from "./rodada/sources/catalog.js";
+import { segmentsFor, VOCAB } from "./commodity-vocab.js";
+import { readSite, verifyPages, hostOf } from "./site-verification.js";
+import { addCandidates } from "./rounds.js";
 
+export { VOCAB };
 export const PROVIDER = "brave";
 export const MONTHLY_CAP_MAX = 900; // abaixo do crédito mensal (≈1.000 consultas); não aumentar sem decisão de gasto
 export const COST_PER_QUERY_USD = 0.005;
-export const GAP_MIN = 10; // candidatas com site, por papel, abaixo das quais há lacuna de descoberta
-export const SCOPE_LIMIT = { search: 2, round: 2, company: 3 }; // consultas por papel/rodada/empresa no mês
+export const SEGMENT_MIN = 5; // candidatas pertinentes por segmento abaixo das quais há lacuna de descoberta
+export const SCOPE_LIMIT = { segment: 2, company: 3 }; // consultas por segmento (busca ou rodada) e por empresa no mês
+export const VERIFY_MAX = 12; // sites conferidos por consulta (página inicial + até 2 internas cada)
 export const WEB_LABEL = "Busca web complementar (Brave Search)";
-export const STORAGE_NOTICE = "Resultados da busca web não são gravados: o direito de armazenamento do plano da Brave ainda não foi confirmado. Ficam só na tela; para registrar, abra a página original e registre o que conferiu.";
+export const STORAGE_NOTICE = "Da busca web, só o domínio é usado: o Compass abre o site da própria empresa e confere os dados lá. Título, descrição e link do resultado não são gravados (direito de armazenamento do plano da Brave não confirmado).";
 
 // ---------- executor e orçamento ----------
 // Executor único: só o ambiente marcado com WEB_SEARCH_EXECUTOR=1 (a prévia local, que desconta o consumo já registrado
@@ -64,90 +73,44 @@ async function scopeUsed(env, scope, at) {
   return (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", `${PROVIDER}:${scope}`, month(at)).first())?.used ?? 0;
 }
 
-// ---------- lacuna ----------
-// sources: [{ key, label, runnable, attempted, failed }] — fontes gratuitas pertinentes ao contexto (papel incluído).
-export function webSearchGap({ sources, candidatesWithSite, min = GAP_MIN }) {
-  const relevant = sources.filter((x) => x.runnable);
-  const pending = relevant.filter((x) => !x.attempted);
-  if (pending.length) return { allowed: false, code: "free_sources_first", reason: `Rode antes as fontes gratuitas pertinentes: ${pending.map((x) => x.label).join("; ")}.`, pending: pending.map((x) => x.key) };
-  if (candidatesWithSite >= min) return { allowed: false, code: "no_gap", reason: `As fontes gratuitas já trouxeram ${candidatesWithSite} candidata(s) para conferir (mínimo ${min}): sem lacuna para a busca web.` };
-  const basis = !relevant.length
-    ? "nenhuma fonte gratuita cobre este país, commodity e papel"
-    : relevant.every((x) => x.failed)
-      ? "as fontes gratuitas falharam (falha não é ausência de empresas: tente-as de novo também)"
-      : `as fontes gratuitas trouxeram ${candidatesWithSite} candidata(s) para conferir, abaixo de ${min}`;
+// ---------- lacuna por segmento (função pura, explicável) ----------
+// sources: fontes gratuitas que cobrem o segmento [{ key, label, attempted, failed }]; pendingValidation: candidatas
+// da fonte ainda sem a validação automática; pertinent: candidatas pertinentes ao segmento; repeated: mesma consulta
+// já feita com sucesso (data).
+export function segmentGap({ label, sources, pendingValidation = 0, pertinent, repeated = null, min = SEGMENT_MIN }) {
+  const pending = sources.filter((x) => !x.attempted);
+  if (pending.length) return { allowed: false, code: "free_sources_first", reason: `${label}: rode antes as fontes gratuitas que cobrem este segmento (${pending.map((x) => x.label).join("; ")}).` };
+  if (pendingValidation) return { allowed: false, code: "validation_first", reason: `${label}: termine a validação automática das candidatas gratuitas (${pendingValidation} aguardando).` };
+  if (pertinent >= min) return { allowed: false, code: "no_gap", reason: `${label}: coberto pelas fontes gratuitas (${pertinent} candidata(s) pertinente(s) com site; mínimo ${min}).` };
+  if (repeated) return { allowed: false, code: "already_queried", reason: `${label}: a mesma consulta já foi feita em ${repeated.slice(0, 10)}; repetir só gasta orçamento (o resultado não é guardado).` };
+  const basis = !sources.length
+    ? "nenhuma fonte gratuita cobre este segmento"
+    : sources.every((x) => x.failed)
+      ? "as fontes gratuitas deste segmento falharam (falha não é ausência de empresas: tente-as de novo também)"
+      : `só ${pertinent} candidata(s) pertinente(s) com site neste segmento (mínimo ${min})`;
   return { allowed: true, basis };
 }
 
-// ---------- consulta de descoberta ----------
-// Vocabulário por família de produto e idioma de pesquisa (não por país): "user" = quem usa a commodity como insumo;
-// "goods" = a mercadoria, para importadores e atacadistas. Idioma sem vocabulário cai no inglês, com aviso.
-const L = (pt, es, fr, de, it, nl, en) => ({ pt, es, fr, de, it, nl, en });
-const FEED = L("fábrica de ração", "fábrica de piensos", "fabricant d'aliments pour animaux", "Mischfutterwerk", "mangimificio", "mengvoederfabriek", "feed mill");
-const OIL_REFINERY = L("refinaria de óleo vegetal", "refinería de aceite", "raffinerie d'huile", "Ölraffinerie", "raffineria olio", "olieraffinaderij", "oil refinery");
-const join = (a, b) => Object.fromEntries(Object.keys(a).map((k) => [k, `${a[k]} ${b[k] ?? b.en}`]));
-const en = (word) => ({ en: word });
-const GOODS = {
-  coffee: L("café verde", "café verde", "café vert", "Rohkaffee", "caffè verde", "groene koffie", "green coffee"),
-  sugar: L("açúcar", "azúcar", "sucre", "Zucker", "zucchero", "suiker", "sugar"),
-  corn: L("milho", "maíz", "maïs", "Mais", "mais", "maïs", "corn"),
-  sorghum: L("sorgo", "sorgo", "sorgho", "Sorghum", "sorgo", "sorghum", "sorghum"),
-  wheat: L("trigo", "trigo", "blé", "Weizen", "frumento", "tarwe", "wheat"),
-  soy: L("soja em grão", "soja", "soja", "Sojabohnen", "soia", "sojabonen", "soybeans"),
-  soy_meal: L("farelo de soja", "harina de soja", "tourteau de soja", "Sojaschrot", "farina di soia", "sojaschroot", "soybean meal"),
-  canola_meal: L("farelo de canola", "harina de colza", "tourteau de colza", "Rapsschrot", "farina di colza", "raapzaadschroot", "rapeseed meal"),
-  cotton_meal: L("farelo de algodão", "harina de algodón", "tourteau de coton", "Baumwollsaatschrot", "farina di cotone", "katoenzaadschroot", "cottonseed meal"),
-  corn_bran: L("farelo de milho", "salvado de maíz", "son de maïs", "Maiskleie", "crusca di mais", "maïszemelen", "corn bran"),
-  ddgs: en("DDGS"), cgf: en("corn gluten feed"), cgm: en("corn gluten meal"),
-  soy_oil: L("óleo de soja", "aceite de soja", "huile de soja", "Sojaöl", "olio di soia", "sojaolie", "soybean oil"),
-  canola_oil: en("rapeseed oil"), cotton_oil: en("cottonseed oil"), palm_oil: en("palm oil"), cso: en("crude soybean oil"),
-  ethanol: L("etanol", "etanol", "éthanol", "Ethanol", "etanolo", "ethanol", "ethanol"),
-  industrial_alcohol: L("álcool industrial", "alcohol industrial", "alcool industriel", "Industriealkohol", "alcol industriale", "industriële alcohol", "industrial alcohol"),
-  uco: L("óleo de cozinha usado", "aceite de cocina usado", "huile de cuisson usagée", "Altspeiseöl", "olio da cucina esausto", "gebruikte frituurolie", "used cooking oil"),
-  soy_lecithin: L("lecitina de soja", "lecitina de soja", "lécithine de soja", "Sojalecithin", "lecitina di soia", "sojalecithine", "soy lecithin"),
-};
-const USER = {
-  coffee: L("torrefação de café", "tostaduría de café", "torréfaction de café", "Kaffeerösterei", "torrefazione caffè", "koffiebranderij", "coffee roaster"),
-  sugar: L("indústria de alimentos", "industria de alimentos", "industrie agroalimentaire", "Lebensmittelindustrie", "industria alimentare", "voedingsindustrie", "food manufacturer"),
-  feed: FEED,
-  wheat: L("moinho", "molino harinero", "minoterie", "Getreidemühle", "molino", "meelfabriek", "flour mill"),
-  soy: L("esmagadora", "planta de molienda", "trituration", "Ölmühle", "oleificio", "oliemolen", "crusher"),
-  oil: OIL_REFINERY,
-  ethanol: L("indústria química", "industria química", "industrie chimique", "Chemieindustrie", "industria chimica", "chemische industrie", "chemical manufacturer"),
-  uco: L("usina de biodiesel", "planta de biodiésel", "usine de biodiesel", "Biodieselanlage", "impianto biodiesel", "biodieselfabriek", "biodiesel plant"),
-  lecithin: L("indústria de ingredientes alimentícios", "fabricante de ingredientes alimentarios", "fabricant d'ingrédients alimentaires", "Lebensmittelzutaten Hersteller", "produttore ingredienti alimentari", "voedingsingrediënten fabrikant", "food ingredients manufacturer"),
-};
-const FAMILY = { coffee: "coffee", sugar: "sugar", corn: "feed", corn_bran: "feed", sorghum: "feed", soy_meal: "feed", canola_meal: "feed", cotton_meal: "feed", ddgs: "feed", cgf: "feed", cgm: "feed", wheat: "wheat", soy: "soy", soy_oil: "oil", canola_oil: "oil", cotton_oil: "oil", palm_oil: "oil", cso: "oil", ethanol: "ethanol", industrial_alcohol: "ethanol", uco: "uco", soy_lecithin: "lecithin" };
-const TRADER = L("importador distribuidor", "importador distribuidor", "importateur négociant", "Import Großhandel", "importatore grossista", "importeur groothandel", "importer trader");
-export const VOCAB = { GOODS, USER, FAMILY, TRADER };
-// Torrefação já nomeia a commodity; nas demais famílias o insumo entra junto do tipo de comprador.
-const SELF_NAMED = new Set(["coffee"]);
-
-export function discoveryQuery({ iso2, commodity, role }) {
-  const goods = GOODS[commodity];
-  const family = FAMILY[commodity];
-  if (!goods || !family) return null;
-  const langs = searchLanguages(iso2).map((l) => (l === "pt" ? "pt" : l));
-  const lang = langs.find((l) => goods[l] && (role === "trader" ? TRADER[l] : USER[family][l])) ?? "en";
-  const term = (o) => o[lang] ?? o.en;
-  const q = role === "trader" ? `${term(goods)} ${term(TRADER)}` : SELF_NAMED.has(family) ? term(USER[family]) : `${term(USER[family])} ${term(goods)}`;
+// ---------- consulta ----------
+export function segmentQuery({ iso2, segment }) {
+  const langs = searchLanguages(iso2);
+  const lang = langs.find((l) => segment.query[l]) ?? "en";
   const notes = [];
   if (lang === "en" && langs.length) notes.push("sem vocabulário no idioma local: termos em inglês costumam trazer empresas de outros países");
   if (braveCountry(iso2) === "ALL") notes.push("país sem índice regional na Brave: resultados podem ser de outros países");
-  return { q, lang, country: iso2, notes };
+  return { q: segment.query[lang] ?? segment.query.en, lang, country: iso2, notes };
+}
+// Compatibilidade: consulta do primeiro segmento de um papel.
+export function discoveryQuery({ iso2, commodity, role }) {
+  const segment = segmentsFor(commodity).find((x) => x.role === role);
+  return segment ? segmentQuery({ iso2, segment }) : null;
 }
 
 // ---------- chamada comum ----------
 const SEARCH_HOSTS = /(^|\.)(brave\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com|yandex\.[a-z]+|linkedin\.com|facebook\.com|instagram\.com)$/;
-const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
-async function callBrave(env, deps, { q, country, searchLang, count }) {
+async function guardedSearch(env, deps, { at, scope, scopeLimit, params, record }) {
   const key = executorKey(env);
   if (!key) fail(503, "web_search_not_configured", NOT_CONFIGURED);
-  return braveWebSearch({ q, country, searchLang, count }, { apiKey: key, fetchImpl: deps.fetch ?? fetch });
-}
-// Reserva → chamada → resultado só em memória. Falha da Brave consome a reserva e vira 503 (nunca lista vazia).
-async function guardedSearch(env, deps, { at, scope, scopeLimit, params, record }) {
-  if (!executorKey(env)) fail(503, "web_search_not_configured", NOT_CONFIGURED);
   const r = await reserve(env, { at, scope, scopeLimit });
   if (!r.ok)
     fail(429, r.reason === "scope" ? "web_search_scope_limit" : "web_search_budget_exhausted",
@@ -155,7 +118,7 @@ async function guardedSearch(env, deps, { at, scope, scopeLimit, params, record 
       { budget: await budgetStatus(env, at) });
   const started = Date.now();
   try {
-    const res = await callBrave(env, deps, params);
+    const res = await braveWebSearch(params, { apiKey: key, fetchImpl: deps.fetch ?? fetch });
     await record({ ok: true, count: res.results.length, ms: Date.now() - started });
     return res;
   } catch (e) {
@@ -164,24 +127,63 @@ async function guardedSearch(env, deps, { at, scope, scopeLimit, params, record 
     fail(503, e.kind === "no_balance" ? "web_search_no_balance" : "web_search_unavailable", `${e.message} A consulta foi contada no orçamento; nada foi descartado.`, { retryable: !!e.retryable, budget: await budgetStatus(env, at) });
   }
 }
-
-// Resultados por domínio (um por site), separados em candidatos a conferir e ruído; marca empresas já conhecidas.
-function triage(results, known) {
-  const seen = new Set();
-  const items = [], noise = {};
+// Só sites corporativos (um por domínio); diretórios, redes, notícias e referências ficam contados como ruído.
+function domains(results) {
+  const seen = new Map(), noise = {};
   for (const x of results) {
     const kind = classifyResult(x);
     if (kind !== "company_site") { noise[kind] = (noise[kind] ?? 0) + 1; continue; }
-    if (seen.has(x.host)) continue;
-    seen.add(x.host);
-    const k = known.get(x.host);
-    items.push({ title: x.title, url: x.url, host: x.host, description: x.description, origin: `https://${x.host}/`, known: k ?? null, stage: "candidata a validar — abrir a página original" });
+    if (!seen.has(x.host)) seen.set(x.host, { host: x.host, origin: `https://${x.host}/`, fromSearch: { title: x.title, description: x.description, note: "dado da busca, só para orientar a conferência — não é gravado" } });
   }
-  return { items, noise };
+  return { list: [...seen.values()], noise };
 }
-async function knownHosts(env, tenant, iso2) {
-  const rows = (await s(env, "SELECT id,legal_name,website FROM companies WHERE tenant_id=? AND country_code=? AND website IS NOT NULL", tenant, iso2).all()).results;
-  return new Map(rows.map((r) => [hostOf(r.website), { companyId: r.id, name: r.legal_name }]).filter(([h]) => h));
+async function pool(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
+
+// ---------- identidade (determinística; ambiguidade fica para a pessoa) ----------
+const idKey = (v) => String(v ?? "").replace(/[^0-9A-Z]/gi, "").toUpperCase();
+const sameId = (pageId, c) => c.registration_id && String(c.registration_id_type ?? "").toUpperCase() === pageId.type && idKey(c.registration_id) === idKey(pageId.id);
+// Mesmo identificador oficial no país = mesma empresa (registro de comércio HR exige também a razão social, porque o
+// número só é único por tribunal). Mesmo domínio só conta com razão social ou identificador coincidentes; domínio de
+// grupo, de outro país ou de várias empresas cadastradas fica pendente. Nunca funde nem altera o cadastro existente.
+export async function resolveIdentity(env, tenant, iso2, v) {
+  const rows = (await s(env, "SELECT id,legal_name,country_code,website,registration_id,registration_id_type FROM companies WHERE tenant_id=? AND (country_code=? OR website IS NOT NULL)", tenant, iso2).all()).results;
+  const name = v.legalName?.name ?? null;
+  const nameEq = (c) => name && normalizeName(c.legal_name) === normalizeName(name);
+  const view = (c) => ({ companyId: c.id, name: c.legal_name, country: c.country_code, registration: c.registration_id ? `${c.registration_id_type} ${c.registration_id}` : null });
+  const byId = rows.filter((c) => c.country_code === iso2 && v.ids.some((i) => sameId(i, c) && (!/^HR[AB]$/.test(i.type) || nameEq(c))));
+  if (byId.length === 1) return { decision: "same_company", companyId: byId[0].id, basis: `mesmo identificador oficial no país (${byId[0].registration_id_type} ${byId[0].registration_id})`, candidates: byId.map(view) };
+  if (byId.length > 1) return { decision: "ambiguous", reason: "identificador do site coincide com mais de uma empresa cadastrada", candidates: byId.map(view) };
+  const sameHost = rows.filter((c) => hostOf(c.website ?? "") === v.host);
+  const here = sameHost.filter((c) => c.country_code === iso2);
+  if (here.length === 1 && (nameEq(here[0]) || v.ids.some((i) => sameId(i, here[0]))))
+    return { decision: "same_company", companyId: here[0].id, basis: "mesmo site e mesma razão social ou identificador", candidates: here.map(view) };
+  if (here.length) return { decision: "ambiguous", reason: here.length > 1 ? `site usado por ${here.length} empresas cadastradas neste país` : "mesmo site de empresa cadastrada, mas razão social e identificador não coincidem (pode ser outra empresa ou unidade do grupo)", candidates: here.map(view) };
+  const byName = rows.filter((c) => c.country_code === iso2 && nameEq(c));
+  if (byName.length) return { decision: "ambiguous", reason: "razão social igual à de empresa cadastrada, sem site ou identificador em comum", candidates: byName.map(view) };
+  if (sameHost.length) return { decision: "ambiguous", reason: "mesmo site de empresa de outro país (possível grupo): confirme se é outra pessoa jurídica neste país", candidates: sameHost.map(view) };
+  return { decision: "new", candidates: [] };
+}
+// Pronta = nada a decidir; senão, motivos para revisão humana. Site sem resposta não entra (tentar depois).
+export function readiness(v, identity) {
+  if (!v.reach) return { status: "unreachable", reasons: ["site sem resposta ou sem texto (falha não é ausência; tente de novo depois)"] };
+  const reasons = [];
+  if (v.country === false) reasons.push("país do site não confirmado");
+  if (!v.activity) reasons.push("atividade do segmento não reconhecida no site");
+  if (v.nonBuyer) reasons.push("o site parece de atividade não compradora (notícia, equipamento, serviço)");
+  if (!v.legalName) reasons.push("razão social não encontrada no site (informe a que está no aviso legal)");
+  if (identity.decision === "ambiguous") reasons.push(identity.reason);
+  return { status: reasons.length ? "review" : "ready", reasons };
+}
+async function verifyDomain(env, tenant, deps, { origin, iso2, commodity, segment }) {
+  const pages = await readSite(origin, deps.siteFetch ?? deps.fetch ?? fetch);
+  const v = verifyPages({ pages, iso2, commodity, segment });
+  const identity = v.reach ? await resolveIdentity(env, tenant, iso2, v) : { decision: "new", candidates: [] };
+  return { ...v, identity, ...readiness(v, identity) };
 }
 
 // ---------- Radar Internacional ----------
@@ -192,124 +194,165 @@ async function foreignContext(env, actor, id) {
   const p = await product(env, actor.tenant_id, x.product_id);
   return { x, country, p, hs6: JSON.parse(x.hs6_json) };
 }
-// Fontes gratuitas pertinentes por papel: traders só pelos registros com atividade de atacado.
-const TRADER_SOURCES = new Set(["fr_registry", "no_registry"]);
-export async function foreignGap(env, x, country, hs6, role) {
-  const all = sourcesFor(country.iso2, hs6).filter((z) => (role === "trader" ? TRADER_SOURCES.has(z.key) : true));
-  const runs = (await s(env, "SELECT source_label,note FROM foreign_search_sources WHERE search_id=?", x.id).all()).results;
-  const sources = all.map((z) => {
-    const mine = runs.filter((r) => r.source_label === SOURCE_LABEL[z.key]);
-    return { key: z.key, label: z.label, runnable: z.available, attempted: mine.length > 0, failed: mine.length > 0 && mine.every((r) => /^FALHA:/.test(r.note ?? "")) };
-  });
-  const n = (await s(env, "SELECT COUNT(*) n FROM discovery_candidates WHERE search_id=? AND role=? AND status<>'dismissed' AND website IS NOT NULL", x.id, role).first()).n;
-  return { ...webSearchGap({ sources, candidatesWithSite: n }), sources, candidatesWithSite: n };
+// Papéis que cada fonte gratuita consegue trazer (o diretório do café classifica torrefações e importadores).
+const SOURCE_ROLES = { osm: ["processor"], cl_sag_lenaa: ["processor"], fr_registry: ["processor", "trader"], no_registry: ["processor", "trader"], de_coffee_assoc: ["processor", "trader"] };
+export async function foreignSegments(env, x, country, hs6, p, at = now()) {
+  const avail = sourcesFor(country.iso2, hs6).filter((z) => z.available);
+  const runs = (await s(env, "SELECT source_label,note,query_text,recorded_at FROM foreign_search_sources WHERE search_id=?", x.id).all()).results;
+  const rows = (await s(env, "SELECT source,role,status,website,activity_code,activity_label,name,validated_at,import_statement,eori_status FROM discovery_candidates WHERE search_id=?", x.id).all()).results;
+  const out = [];
+  for (const segment of segmentsFor(p.commodity)) {
+    const srcs = avail.filter((z) => SOURCE_ROLES[z.key]?.includes(segment.role)).map((z) => {
+      const mine = runs.filter((r) => r.source_label === SOURCE_LABEL[z.key]);
+      return { key: z.key, label: z.label, attempted: mine.length > 0, failed: mine.length > 0 && mine.every((r) => /^FALHA:/.test(r.note ?? "")) };
+    });
+    const pendingValidation = srcs.some((z) => z.key === "de_coffee_assoc") ? rows.filter((r) => r.source === "de_coffee_assoc" && r.status === "new" && !r.validated_at).length : 0;
+    const pertinentRows = rows.filter((r) => r.status !== "dismissed" && r.website && r.role === segment.role && !(r.source === "de_coffee_assoc" && !r.validated_at) && (!segment.match || segment.match.test(`${r.activity_code ?? ""} ${r.activity_label ?? ""} ${r.name} ${r.source}:${r.role}`)));
+    const query = segmentQuery({ iso2: country.iso2, segment });
+    const repeated = runs.find((r) => r.source_label === WEB_LABEL && !/^FALHA:/.test(r.note ?? "") && (r.query_text ?? "").includes(`${query.q} (`))?.recorded_at ?? null;
+    const gap = segmentGap({ label: segment.label, sources: srcs, pendingValidation, pertinent: pertinentRows.length, repeated });
+    out.push({
+      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentRows.length, query,
+      // Comprovação é qualificação: aparece à parte e nunca conta como cobertura (achar fábrica de ração ≠ compra de milho).
+      evidence: { withOwnSignal: pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid").length, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
+      usedThisMonth: await scopeUsed(env, `search:${x.id}:${segment.key}`, at), limit: SCOPE_LIMIT.segment,
+    });
+  }
+  return out;
 }
 
-// GET /api/foreign-searches/:id/web-search — lacuna por papel e orçamento (sem consultar nada).
+// GET /api/foreign-searches/:id/web-search — lacuna por segmento e orçamento (sem consultar nada).
 export async function foreignWebStatus(env, actor, id) {
   const { x, country, p, hs6 } = await foreignContext(env, actor, id);
   const at = now();
-  const roles = {};
-  for (const role of ["processor", "trader"]) {
-    const gap = await foreignGap(env, x, country, hs6, role);
-    roles[role] = { ...gap, query: discoveryQuery({ iso2: country.iso2, commodity: p.commodity, role }), usedThisMonth: await scopeUsed(env, `search:${x.id}:${role}`, at), limit: SCOPE_LIMIT.search };
-  }
-  return { budget: await budgetStatus(env, at), roles, notice: STORAGE_NOTICE };
+  return { budget: await budgetStatus(env, at), segments: await foreignSegments(env, x, country, hs6, p, at), notice: STORAGE_NOTICE };
 }
 
-// POST /api/foreign-searches/:id/web-search { role } — consulta complementar; resultado só na resposta.
+// POST /api/foreign-searches/:id/web-search { segment } — consulta do segmento com lacuna + conferência automática dos
+// sites encontrados. Resultado só na resposta.
 export async function foreignWebSearch(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const { x, country, p, hs6 } = await foreignContext(env, actor, id);
   if (x.status !== "open") fail(409, "search_closed", "Busca encerrada.");
   const i = await bodyJson(request);
-  const role = oneOf(i.role ?? "processor", ["processor", "trader"], "papel");
-  const gap = await foreignGap(env, x, country, hs6, role);
-  if (!gap.allowed) fail(409, gap.code, gap.reason, { gap });
-  const query = discoveryQuery({ iso2: country.iso2, commodity: p.commodity, role });
-  if (!query) fail(422, "no_web_terms", "Sem termos de busca web para esta commodity.");
   const at = deps.now?.() ?? now();
+  const segs = await foreignSegments(env, x, country, hs6, p, at);
+  const g = segs.find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.", { allowed: segs.map((z) => z.key) });
+  if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
+  const segment = segmentsFor(p.commodity).find((z) => z.key === g.key);
   const res = await guardedSearch(env, deps, {
-    at, scope: `search:${x.id}:${role}`, scopeLimit: SCOPE_LIMIT.search,
-    params: { q: query.q, country: query.country, searchLang: query.lang, count: 20 },
+    at, scope: `search:${x.id}:${g.key}`, scopeLimit: SCOPE_LIMIT.segment,
+    params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
     record: ({ ok, count, error, ms }) =>
       commit(env, [
         s(env, "INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,query_text,result_count,api_calls,cost_usd,minutes,duration_ms,note,recorded_by) VALUES (?,?,?,'web_research',?,?,1,?,0,?,?,?)",
-          crypto.randomUUID(), x.id, WEB_LABEL, `${role === "trader" ? "traders" : "consumidoras/processadoras"}; ${query.q} (país ${braveCountry(query.country)}, idioma ${query.lang})`, count ?? 0, COST_PER_QUERY_USD, ms,
-          ok ? `lacuna: ${gap.basis}. ${STORAGE_NOTICE}` : `FALHA: ${error}`, actor.id),
-        auditStatement(env, actor, rid, "web_search.discovery", "foreign_search", x.id, { role, ok, results: count ?? 0 }),
+          crypto.randomUUID(), x.id, WEB_LABEL, `${g.label}; ${g.query.q} (país ${braveCountry(g.query.country)}, idioma ${g.query.lang})`, count ?? 0, COST_PER_QUERY_USD, ms,
+          ok ? `lacuna: ${g.basis}. ${STORAGE_NOTICE}` : `FALHA: ${error}`, actor.id),
+        auditStatement(env, actor, rid, "web_search.discovery", "foreign_search", x.id, { segment: g.key, ok, results: count ?? 0 }),
       ]),
   });
-  const { items, noise } = triage(res.results, await knownHosts(env, actor.tenant_id, country.iso2));
-  const inSearch = new Set((await s(env, "SELECT website FROM discovery_candidates WHERE search_id=? AND website IS NOT NULL", x.id).all()).results.map((r) => hostOf(r.website)));
-  for (const it of items) it.alreadyCandidate = inSearch.has(it.host);
-  return { role, query, gap: gap.basis, items, noise, total: res.results.length, budget: await budgetStatus(env, at), notice: STORAGE_NOTICE };
+  const { list, noise } = domains(res.results);
+  const items = await pool(list.slice(0, VERIFY_MAX), 4, async (d) => ({ ...d, verification: await verifyDomain(env, actor.tenant_id, deps, { origin: d.origin, iso2: country.iso2, commodity: p.commodity, segment }) }));
+  const count = (st) => items.filter((it) => it.verification.status === st).length;
+  return {
+    segment: { key: g.key, label: g.label }, query: g.query, gap: g.basis, items, noise, total: res.results.length, notVerified: Math.max(0, list.length - VERIFY_MAX),
+    counts: { ready: count("ready"), review: count("review"), unreachable: count("unreachable") },
+    budget: await budgetStatus(env, at), notice: STORAGE_NOTICE,
+  };
 }
 
-// Página original conferida pela pessoa: http(s), fora de buscadores e redes, no domínio do site informado.
-// Também usada pela pesquisa assistida da rodada e pelo registro de pessoa vindos da busca web.
-export function assertOriginalPage(sourceUrl, verified, { profile = false } = {}) {
-  if (verified !== true) fail(422, "original_page_not_verified", "Abra a página original e confirme que conferiu os dados antes de registrar.");
-  const h = hostOf(sourceUrl);
-  if (!h) fail(422, "source_required", "Informe a página original conferida.");
-  // Perfil público de pessoa: a página original é o próprio perfil (linkedin.com/in), aberto pela pessoa.
-  if (profile ? !(/(^|\.)linkedin\.com$/.test(h) && /\/in\//.test(new URL(sourceUrl).pathname)) : SEARCH_HOSTS.test(h) || classifyResult({ host: h, url: sourceUrl }) !== "company_site")
-    fail(422, "not_original_page", profile ? "Informe o endereço do perfil público aberto (linkedin.com/in/…)." : "A fonte precisa ser a página da própria empresa, não o buscador, rede social, diretório ou notícia.");
-  return h;
-}
-function originalPage(i) {
-  const sourceUrl = url(i.sourceUrl, "página original");
-  const website = url(i.website, "site");
-  if (!sourceUrl || !website) fail(422, "source_required", "Informe o site e a página original conferida.");
-  const sh = assertOriginalPage(sourceUrl, i.verifiedOnOriginalPage);
-  if (sh !== hostOf(website)) fail(422, "source_site_mismatch", "A página conferida precisa ser do site informado.");
-  return { sourceUrl, website, host: sh };
+// Registro de uma candidata conferida: o que é gravado vem do site lido pelo Compass agora (nunca do cliente nem da
+// busca). Empresa nova: razão social, identificador, site (domínio), atividade com o trecho e a página. Empresa já
+// cadastrada: nada nela muda; só a relação com ESTA commodity (condições pendentes, perfil por indício, vínculo com a
+// busca, sinais próprios como evidência pendente). Decisão humana só nas pendências.
+async function persistForeign(env, actor, rid, { x, country, p, segment, v, review }) {
+  const at = now();
+  const label = `Site da própria empresa, lido pelo Compass em ${at.slice(0, 10)} (domínio encontrado por busca web complementar)`;
+  let companyId, reused;
+  if (review?.decision === "link" || v.identity.decision === "same_company") {
+    companyId = review?.decision === "link" ? str(review.companyId, "empresa", 80) : v.identity.companyId;
+    const c = await s(env, "SELECT id,country_code FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
+    if (!c) fail(404, "company_not_found", "Empresa não encontrada.");
+    if (c.country_code !== country.iso2) fail(422, "company_other_country", "Empresa de outro país: a relação não passa de um país (ou unidade) para outro.");
+    reused = true;
+  } else {
+    const legalName = v.legalName?.name ?? str(review?.legalName, "razão social", 250);
+    // Registro de comércio (HR) não é único fora do tribunal: não entra como identificador do cadastro.
+    const id0 = v.ids.find((i) => !/^HR[AB]$/.test(i.type)) ?? null;
+    companyId = (await ensureForeignCompany(env, actor, rid, {
+      campaignId: x.campaign_id, legalName, registrationId: id0?.id, registrationIdType: id0?.type,
+      website: `https://${v.host}/`, sourceLabel: label, sourceUrl: (v.legalName?.url ?? v.pages[0].url),
+      activityText: v.activity ? `${segment.label}: "${v.activity.quote}"`.slice(0, 500) : `${segment.label}: ${str(review?.note, "atividade conferida", 400)}`,
+      activitySource: v.activity ? `${label}: ${v.activity.url}` : `decisão de revisão (${actor.id}) em ${at.slice(0, 10)}`,
+      confirmDistinct: true, // identidade já resolvida acima (ou decidida pela pessoa)
+    })).id;
+    reused = false;
+  }
+  const cls = segment.role === "trader" ? "trader_distributor" : "possible_final_consumer";
+  const co = await s(env, "SELECT size_class,(SELECT COUNT(*) FROM company_units u WHERE u.company_id=companies.id) units FROM companies WHERE id=?", companyId).first();
+  const basis = `${segment.label}: atividade no site da própria empresa (${v.activity?.url ?? "decisão de revisão"}) lido em ${at.slice(0, 10)}. Indício, não prova de compra nem de importação.`;
+  const hasEv = async (ref) => !!(await s(env, "SELECT 1 x FROM evidence WHERE tenant_id=? AND company_id=? AND evidence_type='self_declaration' AND reference=?", actor.tenant_id, companyId, ref).first());
+  const stmts = [
+    s(env, "INSERT OR IGNORE INTO company_conditions(tenant_id,company_id,product_id,condition,status,updated_by) SELECT ?,?,?,c,'pending',? FROM (SELECT 'imports_from_brazil' c UNION SELECT 'buys_commodity' UNION SELECT 'consumes_as_input')", actor.tenant_id, companyId, x.product_id, actor.id),
+    s(env, "INSERT OR IGNORE INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'',?,?,?,?,0,?)", crypto.randomUUID(), actor.tenant_id, companyId, p.id, cls, basis, icpStatus({ profileClass: cls, sizeBand: co?.size_class ?? null }), actor.id),
+    s(env, "INSERT OR IGNORE INTO foreign_search_candidates(search_id,company_id,source_id,source_label,source_url,added_by) VALUES (?,?,NULL,?,?,?)", x.id, companyId, label, v.pages[0].url, actor.id),
+  ];
+  // Declaração própria de compra ou importação: evidência PENDENTE (sinal), nunca condição confirmada.
+  for (const [k, supports] of [["purchase", ["buys_commodity"]], ["import", ["imports"]]]) {
+    const q = v[k];
+    if (!q) continue;
+    const ref = `Site da própria empresa (lido pelo Compass em ${at.slice(0, 10)}): "${q.quote}". Sinal próprio de ${k === "import" ? "importação" : "compra"} (produto e origem a confirmar).`;
+    if (!(await hasEv(ref)))
+      stmts.push(s(env, "INSERT INTO evidence(id,tenant_id,company_id,category,evidence_type,reference,source_url,fact_date,consulted_at,validation_status,metadata_json,created_by,product_id,market) VALUES (?,?,?,'commercial_signal','self_declaration',?,?,NULL,?,'pending',?,?,?,'international')",
+        crypto.randomUUID(), actor.tenant_id, companyId, ref, q.url, at, JSON.stringify({ supports, mentionsBrazil: v.brazil, segment: segment.key, origin: "site da própria empresa lido pelo Compass" }), actor.id, p.id));
+  }
+  stmts.push(auditStatement(env, actor, rid, "web_search.candidate_registered", "foreign_search", x.id, { companyId, reused, segment: segment.key, identity: v.identity.decision, reviewed: !!review, reviewNote: review?.note ?? null }));
+  await commit(env, stmts);
+  return { companyId, reused, unitNote: (co?.units ?? 0) > 1 ? "relação no nível da empresa: a unidade compradora fica a definir na qualificação" : null };
 }
 
-// POST /api/foreign-searches/:id/web-search/register — candidata a validar a partir da página original conferida.
-// Reaproveita a empresa (mesmo site verificado ou escolhida pela pessoa) e só acrescenta a relação com ESTA commodity:
-// condições pendentes, perfil por indício e vínculo com a busca. Nada de outra commodity (confirmações, decisores) muda.
-export async function foreignWebRegister(request, env, actor, rid, id) {
+// POST /api/foreign-searches/:id/web-search/register { segment, items: [{ origin, review? }] }
+// review = { decision: "new"|"link", companyId?, legalName?, note } — só para as pendências.
+export async function foreignWebRegister(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const { x, country, p } = await foreignContext(env, actor, id);
   if (x.status !== "open") fail(409, "search_closed", "Busca encerrada.");
   const i = await bodyJson(request);
-  const role = oneOf(i.role ?? "processor", ["processor", "trader"], "papel");
-  const page = originalPage(i);
-  const at = now();
-  const sourceLabel = `Página da própria empresa, conferida em ${at.slice(0, 10)} (encontrada por busca web complementar)`;
-  let companyId = null, reused = false;
-  if (i.companyId) {
-    const c = await s(env, "SELECT id,country_code FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, str(i.companyId, "empresa", 80)).first();
-    if (!c) fail(404, "company_not_found", "Empresa não encontrada.");
-    if (c.country_code !== country.iso2) fail(422, "company_other_country", "Empresa de outro país.");
-    companyId = c.id;
-    reused = true;
-  } else {
-    const same = (await knownHosts(env, actor.tenant_id, country.iso2)).get(page.host);
-    if (same) {
-      companyId = same.companyId;
-      reused = true;
+  const segment = segmentsFor(p.commodity).find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.");
+  if (!Array.isArray(i.items) || !i.items.length || i.items.length > VERIFY_MAX) fail(422, "invalid_items", `Envie de 1 a ${VERIFY_MAX} sites.`);
+  const results = [];
+  for (const it of i.items) {
+    const host = hostOf(String(it.origin ?? ""));
+    if (!host || SEARCH_HOSTS.test(host) || classifyResult({ host, url: `https://${host}/` }) !== "company_site") { results.push({ origin: it.origin, outcome: "rejected", reasons: ["não é site de empresa"] }); continue; }
+    const v = await verifyDomain(env, actor.tenant_id, deps, { origin: `https://${host}/`, iso2: country.iso2, commodity: p.commodity, segment });
+    const review = it.review ?? null;
+    if (v.status === "unreachable") { results.push({ origin: `https://${host}/`, outcome: "unreachable", reasons: v.reasons }); continue; }
+    if (v.status === "review") {
+      if (!review) { results.push({ origin: `https://${host}/`, outcome: "review", reasons: v.reasons, identity: v.identity }); continue; }
+      oneOf(review.decision, ["new", "link"], "decisão");
+      str(review.note, "motivo da decisão", 400);
+    }
+    try {
+      const r = await persistForeign(env, actor, rid, { x, country, p, segment, v, review: v.status === "review" ? review : null });
+      results.push({ origin: `https://${host}/`, outcome: r.reused ? "linked" : "registered", companyId: r.companyId, unitNote: r.unitNote });
+    } catch (e) {
+      if (e?.status !== 409) throw e;
+      results.push({ origin: `https://${host}/`, outcome: "review", reasons: [e.message], identity: v.identity });
     }
   }
-  const activityText = str(i.activityText, "atividade conferida", 500);
-  if (!companyId)
-    companyId = (await ensureForeignCompany(env, actor, rid, {
-      campaignId: x.campaign_id, legalName: str(i.name, "nome", 250), website: page.website, sourceLabel, sourceUrl: page.sourceUrl,
-      activityText, activitySource: `${sourceLabel}: ${page.sourceUrl}`, confirmDistinct: i.confirmDistinct === true,
-    })).id;
-  const cls = role === "trader" ? "trader_distributor" : "possible_final_consumer";
-  const co = await s(env, "SELECT size_class FROM companies WHERE id=?", companyId).first();
-  const stmts = [
-    // Condições desta commodity, sempre pendentes; as de outras commodities ficam como estão.
-    s(env, "INSERT OR IGNORE INTO company_conditions(tenant_id,company_id,product_id,condition,status,updated_by) SELECT ?,?,?,c,'pending',? FROM (SELECT 'imports_from_brazil' c UNION SELECT 'buys_commodity' UNION SELECT 'consumes_as_input')", actor.tenant_id, companyId, x.product_id, actor.id),
-    s(env, "INSERT OR IGNORE INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'',?,?,?,?,0,?)",
-      crypto.randomUUID(), actor.tenant_id, companyId, p.id, cls, `Atividade conferida na página da própria empresa (${page.sourceUrl}) em ${at.slice(0, 10)}: ${activityText}. Indício, não prova de compra nem de importação.`, icpStatus({ profileClass: cls, sizeBand: co?.size_class ?? null }), actor.id),
-    s(env, "INSERT OR IGNORE INTO foreign_search_candidates(search_id,company_id,source_id,source_label,source_url,added_by) VALUES (?,?,NULL,?,?,?)", x.id, companyId, sourceLabel, page.sourceUrl, actor.id),
-    auditStatement(env, actor, rid, "web_search.candidate_registered", "foreign_search", x.id, { companyId, reused, role }),
-  ];
-  await commit(env, stmts);
-  return { companyId, reused, stage: "empresa encontrada — compra, importação do Brasil e GMO não verificados" };
+  const n = (o) => results.filter((r) => r.outcome === o).length;
+  return { results, counts: { registered: n("registered"), linked: n("linked"), review: n("review"), unreachable: n("unreachable"), rejected: n("rejected") }, stage: "empresa encontrada — compra, importação do Brasil, GMO, vínculo e poder de decisão não verificados" };
+}
+
+// Página original informada pela pessoa (perfil público ou pesquisa assistida manual): http(s), fora de buscadores e
+// redes, ou o próprio perfil público aberto.
+export function assertOriginalPage(sourceUrl, verified, { profile = false } = {}) {
+  if (verified !== true) fail(422, "original_page_not_verified", "Abra a página original e confirme que copiou os dados dela antes de registrar.");
+  const h = hostOf(sourceUrl);
+  if (!h) fail(422, "source_required", "Informe a página original.");
+  if (profile ? !(/(^|\.)linkedin\.com$/.test(h) && /\/in\//.test(new URL(sourceUrl).pathname)) : SEARCH_HOSTS.test(h) || classifyResult({ host: h, url: sourceUrl }) !== "company_site")
+    fail(422, "not_original_page", profile ? "Informe o endereço do perfil público aberto (linkedin.com/in/…)." : "A fonte precisa ser a página da própria empresa, não o buscador, rede social, diretório ou notícia.");
+  return h;
 }
 
 // ---------- Rodadas (mercado interno ou outro país de origem) ----------
@@ -318,50 +361,86 @@ async function roundContext(env, actor, id) {
   if (!r) fail(404, "round_not_found", "Rodada não encontrada.");
   return { ...r, config: JSON.parse(r.config_json) };
 }
-// Fontes de descoberta gratuitas da rodada (automáticas ou por importação de arquivo) contam como pertinentes.
-export async function roundGap(env, r) {
-  const configured = (r.config.sources ?? []).map((z) => z.id).filter((k) => SOURCE_CATALOG[k]?.role === "discovery" && SOURCE_CATALOG[k]?.cost === "free");
-  const counts = new Map((await s(env, "SELECT source_id,COUNT(*) n FROM round_candidates WHERE round_id=? GROUP BY source_id", r.id).all()).results.map((z) => [z.source_id, z.n]));
-  const calls = (await s(env, "SELECT source_id,outcome FROM round_source_calls WHERE round_id=?", r.id).all()).results;
-  const sources = configured.map((k) => {
-    const mine = calls.filter((c) => c.source_id === k);
-    return { key: k, label: SOURCE_CATALOG[k].label, runnable: true, attempted: counts.has(k) || mine.length > 0, failed: !counts.has(k) && mine.length > 0 && mine.every((c) => c.outcome !== "ok") };
-  });
-  const n = [...counts.entries()].filter(([k]) => k !== "assisted").reduce((a, [, v]) => a + v, 0);
-  return { ...webSearchGap({ sources, candidatesWithSite: n }), sources, candidatesWithSite: n };
-}
-// Consulta da rodada: rótulo de cada segmento comprador (já no idioma da configuração) + commodity + lugar de origem.
-export function roundQuery(config) {
-  const segs = Object.values(config.commodity?.segments ?? {}).map((g) => g?.label).filter(Boolean);
+const RULE_SOURCE = { osm: "osm-overpass", sipeagro: "mapa-sipeagro", abic: "abic-certificados" };
+// Segmentos da própria configuração (rótulo já no idioma dela) + commodity + lugar de origem.
+function roundSegmentQuery(config, g) {
   const place = [config.origin?.municipality, config.origin?.region].filter(Boolean).join(" ");
-  if (!segs.length) return null;
   const lang = config.origin?.country === "BR" ? "pt" : searchLanguages(config.origin?.country)[0] ?? "en";
-  return { q: `${segs[0]} ${config.commodity.label ?? config.commodity.code} ${place}`.replace(/\s+/g, " ").trim(), lang, country: config.origin?.country, notes: segs.length > 1 ? [`só o primeiro segmento (${segs[0]}) entra na consulta; os demais pedem nova consulta`] : [] };
+  return { q: `${g.label} ${config.commodity.label ?? config.commodity.code} ${place}`.replace(/\s+/g, " ").trim(), lang, country: config.origin?.country, notes: [] };
+}
+export async function roundSegments(env, r, at = now()) {
+  const configured = new Set((r.config.sources ?? []).map((z) => z.id));
+  const cands = (await s(env, "SELECT source_id,intake,payload_json FROM round_candidates WHERE round_id=?", r.id).all()).results.map((c) => ({ ...c, p: JSON.parse(c.payload_json) }));
+  const calls = (await s(env, "SELECT source_id,outcome,note,called_at FROM round_source_calls WHERE round_id=?", r.id).all()).results;
+  const out = [];
+  for (const [key, g] of Object.entries(r.config.commodity?.segments ?? {})) {
+    if (!g?.label) continue;
+    const srcs = Object.keys(g.discovery ?? {}).map((k) => RULE_SOURCE[k]).filter((k) => k && configured.has(k) && SOURCE_CATALOG[k]?.cost === "free").map((k) => {
+      const got = cands.some((c) => c.source_id === k), mine = calls.filter((c) => c.source_id === k);
+      return { key: k, label: SOURCE_CATALOG[k].label, attempted: got || mine.length > 0, failed: !got && mine.length > 0 && mine.every((c) => c.outcome !== "ok") };
+    });
+    const pertinent = cands.filter((c) => c.p.hints?.segment === key).length;
+    const query = roundSegmentQuery(r.config, g);
+    const repeated = calls.find((c) => c.source_id === "brave-web" && c.outcome === "ok" && (c.note ?? "").startsWith(`${query.q} ·`))?.called_at ?? null;
+    out.push({ key, role: "processor", label: g.label, ...segmentGap({ label: g.label, sources: srcs, pertinent, repeated }), sources: srcs, pertinent, query, usedThisMonth: await scopeUsed(env, `round:${r.id}:${key}`, at), limit: SCOPE_LIMIT.segment });
+  }
+  return out;
 }
 export async function roundWebStatus(env, actor, id) {
   const r = await roundContext(env, actor, id);
   const at = now();
-  return { budget: await budgetStatus(env, at), gap: await roundGap(env, r), query: roundQuery(r.config), usedThisMonth: await scopeUsed(env, `round:${r.id}`, at), limit: SCOPE_LIMIT.round, notice: STORAGE_NOTICE };
+  return { budget: await budgetStatus(env, at), segments: await roundSegments(env, r, at), notice: STORAGE_NOTICE };
 }
+const roundSegmentRule = (r, key) => ({ role: "processor", match: null, label: r.config.commodity.segments[key].label });
 export async function roundWebSearch(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const r = await roundContext(env, actor, id);
   if (r.status === "closed") fail(409, "round_closed", "Rodada encerrada.");
-  const gap = await roundGap(env, r);
-  if (!gap.allowed) fail(409, gap.code, gap.reason, { gap });
-  const query = roundQuery(r.config);
-  if (!query) fail(422, "no_web_terms", "A rodada não tem segmento comprador para montar a consulta.");
+  const i = await bodyJson(request);
   const at = deps.now?.() ?? now();
+  const segs = await roundSegments(env, r, at);
+  const g = segs.find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.", { allowed: segs.map((z) => z.key) });
+  if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
   const res = await guardedSearch(env, deps, {
-    at, scope: `round:${r.id}`, scopeLimit: SCOPE_LIMIT.round, params: { q: query.q, country: query.country, searchLang: query.lang, count: 20 },
+    at, scope: `round:${r.id}:${g.key}`, scopeLimit: SCOPE_LIMIT.segment, params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
     record: ({ ok, count, error }) =>
       commit(env, [
-        s(env, "INSERT INTO round_source_calls(id,round_id,source_id,called_at,outcome,note) VALUES (?,?,'brave-web',?,?,?)", crypto.randomUUID(), r.id, at, ok ? "ok" : "failed", ok ? `${query.q} · ${count} resultado(s) · lacuna: ${gap.basis} · resultados não gravados` : `FALHA: ${error}`),
-        auditStatement(env, actor, rid, "web_search.round", "discovery_round", r.id, { ok, results: count ?? 0 }),
+        s(env, "INSERT INTO round_source_calls(id,round_id,source_id,called_at,outcome,note) VALUES (?,?,'brave-web',?,?,?)", crypto.randomUUID(), r.id, at, ok ? "ok" : "failed", ok ? `${g.query.q} · ${count} resultado(s) · lacuna: ${g.basis} · resultados não gravados` : `FALHA: ${error}`),
+        auditStatement(env, actor, rid, "web_search.round", "discovery_round", r.id, { segment: g.key, ok, results: count ?? 0 }),
       ]),
   });
-  const { items, noise } = triage(res.results, await knownHosts(env, actor.tenant_id, r.config.origin.country));
-  return { query, gap: gap.basis, items, noise, total: res.results.length, budget: await budgetStatus(env, at), notice: STORAGE_NOTICE, register: "Pesquisa assistida da rodada: informe nome e a página original conferida (origem: busca web)." };
+  const { list, noise } = domains(res.results);
+  const commodity = r.config.commodity.code;
+  const segment = roundSegmentRule(r, g.key);
+  const canVerify = !!VOCAB.FAMILY[commodity];
+  const items = await pool(list.slice(0, VERIFY_MAX), 4, async (d) => ({ ...d, verification: canVerify ? await verifyDomain(env, actor.tenant_id, deps, { origin: d.origin, iso2: r.config.origin.country, commodity, segment }) : { status: "review", reasons: ["commodity sem vocabulário de conferência: revisar manualmente"], identity: { decision: "new", candidates: [] } } }));
+  const count = (st) => items.filter((it) => it.verification.status === st).length;
+  return { segment: { key: g.key, label: g.label }, query: g.query, gap: g.basis, items, noise, total: res.results.length, notVerified: Math.max(0, list.length - VERIFY_MAX), counts: { ready: count("ready"), review: count("review"), unreachable: count("unreachable") }, budget: await budgetStatus(env, at), notice: STORAGE_NOTICE };
+}
+// Registro na rodada: a candidata entra pela pesquisa assistida, com a página do site lida pelo Compass como fonte; a
+// conciliação (CNPJ, unidade, distância) e o cadastro seguem as regras da rodada.
+export async function roundWebRegister(request, env, actor, rid, id, deps = {}) {
+  requireRole(actor, WRITE_ROLES);
+  const r = await roundContext(env, actor, id);
+  const i = await bodyJson(request);
+  const g = r.config.commodity?.segments?.[i.segment] ?? fail(422, "invalid_field", "Segmento inválido.");
+  if (!Array.isArray(i.items) || !i.items.length || i.items.length > VERIFY_MAX) fail(422, "invalid_items", `Envie de 1 a ${VERIFY_MAX} sites.`);
+  const results = [];
+  for (const it of i.items) {
+    const host = hostOf(String(it.origin ?? ""));
+    if (!host || classifyResult({ host, url: `https://${host}/` }) !== "company_site") { results.push({ origin: it.origin, outcome: "rejected", reasons: ["não é site de empresa"] }); continue; }
+    const v = await verifyDomain(env, actor.tenant_id, deps, { origin: `https://${host}/`, iso2: r.config.origin.country, commodity: r.config.commodity.code, segment: roundSegmentRule(r, i.segment) });
+    if (v.status === "unreachable") { results.push({ origin: `https://${host}/`, outcome: "unreachable", reasons: v.reasons }); continue; }
+    if (v.status === "review" && !it.review) { results.push({ origin: `https://${host}/`, outcome: "review", reasons: v.reasons, identity: v.identity }); continue; }
+    if (it.review) { oneOf(it.review.decision, ["new", "link"], "decisão"); str(it.review.note, "motivo da decisão", 400); }
+    if (it.review?.decision === "link") { results.push({ origin: `https://${host}/`, outcome: "linked", note: "empresa já cadastrada: a rodada concilia pelo identificador; nada novo entrou" }); continue; }
+    const cnpj = v.ids.find((x) => x.type === "CNPJ")?.id ?? null;
+    const body = { intake: "assisted", candidate: { name: v.legalName?.name ?? str(it.review?.legalName, "razão social", 250), registrationId: cnpj ?? undefined, segment: i.segment, sourceUrl: v.legalName?.url ?? v.pages[0].url, evidence: v.activity ? { kind: v.use ? "commodity_use" : "operation", strength: "own_source", quote: v.activity.quote } : undefined } };
+    const out = await addCandidates(new Request("https://compass.local/", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), env, actor, rid, r.id);
+    results.push({ origin: `https://${host}/`, outcome: out.added ? "registered" : "duplicate" });
+  }
+  const n = (o) => results.filter((x) => x.outcome === o).length;
+  return { results, counts: { registered: n("registered"), linked: n("linked"), review: n("review"), unreachable: n("unreachable"), rejected: n("rejected"), duplicate: n("duplicate") }, stage: "candidata da rodada — conciliação e qualificação pelas regras da rodada" };
 }
 
 // ---------- Perfis públicos de pessoas (tela da empresa) ----------
@@ -385,6 +464,7 @@ export function profileQuery(c, name, commodities = []) {
   return { q: `site:linkedin.com/in "${name.replace(/"/g, "")}" (${terms})`.slice(0, 400), country: c.country_code, lang };
 }
 // POST /api/companies/:id/public-profiles { name?, productId? } — possíveis correspondências para revisão, sem gravar.
+// Registrar alguém continua sendo o cadastro manual de pessoa: os dados são os que a pessoa copia do perfil aberto.
 export async function companyPublicProfiles(request, env, actor, rid, companyId, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const c = await company(env, actor, companyId);
@@ -406,7 +486,6 @@ export async function companyPublicProfiles(request, env, actor, rid, companyId,
     query, consultedAt: at, source: "Brave Search (busca web; sem acesso ao LinkedIn)", name,
     counts: { possibleMatch: count("possible_match"), inconclusive: count("inconclusive"), noMatch: count("no_match") },
     items, budget: await budgetStatus(env, at),
-    notice: `${STORAGE_NOTICE} Aceitar uma sugestão não confirma vínculo atual nem autoridade de compra: o contato entra como "a validar".`,
+    notice: "Resultados só na tela (não gravados). Para registrar alguém, abra o perfil público e copie dele endereço, nome e cargo: a pessoa entra como contato a validar, sem vínculo atual nem poder de compra confirmados.",
   };
 }
-export const _test = { hostOf, triage, normalizeName };
