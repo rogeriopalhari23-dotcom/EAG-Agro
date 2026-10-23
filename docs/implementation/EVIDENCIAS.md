@@ -3961,3 +3961,22 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - Compra declarada: 25 no gratuito e 8 na Brave. Importação do Brasil comprovada: 0 nos dois.
 - Perfis de pessoas: 6 títulos citam a empresa; 5 são da empresa certa; 1 vínculo e cargo confirmado pelo Impressum; nenhum cargo de compras confirmado por fonte independente.
 - Nenhuma mudança de código; nada cadastrado; nenhum contato; produção intocada.
+
+## 2026-10-23 — Integração local da Brave como fonte complementar
+
+- Detalhe em `revisao-2026-10-22/INTEGRACAO-BRAVE.md`.
+- Código:
+  - `src/web-discovery.js`: lacuna, orçamento, executor único, descoberta, registro e perfis;
+  - rotas no Worker;
+  - interface em três lugares: busca do Radar Internacional, rodadas e "Contatos e pessoas";
+  - checagem da página original em `rounds.addCandidates` (pesquisa assistida) e `people.addPerson`;
+  - falha do Kaffeeverband agora registrada como falha;
+  - lista de países da Brave no adaptador;
+  - roteiro da amostra só como ensaio;
+  - comparação reproduzível em `scripts/comparar-gratuito-brave.mjs`.
+- Testes simulados: `tests/web-discovery.test.mjs` (9) e `tests/comparacao.test.mjs` (2).
+- Edge, na prévia de demonstração: 13 de 14 verificações OK. A 14ª é um aviso de CSP anterior a esta mudança, no estilo inline da barra de etapas da Visão geral.
+- Verificação real pelo executor único: 2 consultas. Consumo de 28 para 30 de 900. Nada gravado da resposta.
+- Comparação refeita pelo roteiro, com as fontes gratuitas reais e sem consulta nova à Brave.
+- Persistência de resultados bloqueada: a Brave condiciona o armazenamento a plano com direito de armazenamento, ainda não confirmado na conta.
+- Nenhuma publicação, mudança de produção, exploração contínua ou mensagem.
