@@ -50,8 +50,16 @@ export function signals({ iso2, commodity, host, text, names = [] }) {
 // Identificadores oficiais publicados no site (tipo + número), com validação de dígitos onde há regra pública.
 export function officialIds(text) {
   const out = [];
-  const add = (type, id) => { if (id && !out.some((x) => x.type === type && x.id === id)) out.push({ type, id }); };
-  for (const m of text.matchAll(/\b(HR[AB])\s?(\d{2,6})\b/g)) add(m[1], m[2]);
+  const add = (type, id, extra = {}) => { if (id && !out.some((x) => x.type === type && x.id === id)) out.push({ type, id, ...extra }); };
+  // Registro de comércio alemão: o número só é único dentro do tribunal. Com o tribunal na fonte, o identificador é
+  // "Tribunal Número"; sem ele, o número fica registrado como incompleto e não serve para identidade.
+  const COURT = "([A-ZÄÖÜ][a-zäöüß-]+(?:\\s(?:am|an der|im|in der)\\s[A-ZÄÖÜ][\\wäöüß-]+)?(?:\\s\\([A-ZÄÖÜ][\\wäöüß -]+\\))?)";
+  const seenHr = new Set();
+  for (const m of text.matchAll(new RegExp(`(?:Amtsgericht|Registergericht)[:\\s]+(?:Amtsgericht\\s+)?${COURT}[^A-Za-z0-9]{0,40}?(HR[AB])\\s?(\\d{2,6})\\b`, "g")))
+    { add(m[2], `${m[1]} ${m[3]}`, { court: m[1], number: m[3] }); seenHr.add(`${m[2]}${m[3]}`); }
+  for (const m of text.matchAll(new RegExp(`\\b(HR[AB])\\s?(\\d{2,6})\\b[\\s,;(]{0,6}(?:beim\\s)?(?:Amtsgericht|Registergericht)[:\\s]+${COURT}`, "g")))
+    if (!seenHr.has(`${m[1]}${m[2]}`)) { add(m[1], `${m[3]} ${m[2]}`, { court: m[3], number: m[2] }); seenHr.add(`${m[1]}${m[2]}`); }
+  for (const m of text.matchAll(/\b(HR[AB])\s?(\d{2,6})\b/g)) if (!seenHr.has(`${m[1]}${m[2]}`)) { add(m[1], m[2], { court: null, number: m[2], incomplete: true }); seenHr.add(`${m[1]}${m[2]}`); }
   for (const m of text.matchAll(/(?:USt-?Id(?:Nr)?\.?|VAT(?: (?:no|number|id))?\.?|Umsatzsteuer-?Identifikationsnummer|TVA intracommunautaire|BTW(?:-nummer)?)[^A-Z0-9]{0,30}([A-Z]{2}\s?[0-9A-Z]{8,12})\b/gi)) add("VAT", m[1].replace(/\s/g, "").toUpperCase());
   for (const m of text.matchAll(/p(?:artita)?\.?\s?iva[^0-9]{0,12}(?:IT)?\s?(\d{11})\b/gi)) add("PIVA", m[1]);
   for (const m of text.matchAll(/\b(?:CIF|NIF)[^A-Z0-9]{0,6}([A-HJ-NP-SUVW]-?\d{7}[0-9A-J])\b/gi)) add("CIF", m[1].replace("-", "").toUpperCase());
@@ -71,6 +79,60 @@ export function legalName(text) {
     count.set(n, (count.get(n) ?? 0) + 1);
   }
   return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+// ---------- país da ENTIDADE ----------
+// Confirmado só por (a) identificador oficial que pertence ao país (IVA com o prefixo do país, P.IVA, CIF, RUT, CNPJ,
+// registro de comércio alemão com tribunal) ou (b) endereço da própria entidade: o trecho logo depois da razão social,
+// na página onde ela aparece, com o nome do país (e o código postal no formato do país, quando conhecido) e sem outro
+// país. Domínio de topo e menções soltas (clientes, filiais, mercados atendidos) são só indício.
+const ID_COUNTRY = { PIVA: "IT", CIF: "ES", RUT: "CL", CNPJ: "BR", HRB: "DE", HRA: "DE" };
+const POSTAL = { DE: /\b\d{5}\b/, IT: /\b\d{5}\b/, ES: /\b\d{5}\b/, FR: /\b\d{5}\b/, BR: /\b\d{5}-?\d{3}\b/, NL: /\b\d{4}\s?[A-Z]{2}\b/, AT: /\b\d{4}\b/, CH: /\b\d{4}\b/, PT: /\b\d{4}-\d{3}\b/, PL: /\b\d{2}-\d{3}\b/ };
+const LANGS = ["en", "pt", "es", "de", "it", "fr", "nl"];
+// Códigos fora do ISO vigente ou agregados (Alemanha Oriental, União Europeia, zona do euro, ONU, desconhecido).
+const OBSOLETE = new Set(["DD", "FX", "QO", "EU", "EZ", "UN", "ZZ", "SU", "YU", "CS", "BU", "TP", "ZR", "AN", "XA", "XB"]);
+let REGION_NAMES = null;
+function regionNames() {
+  if (REGION_NAMES) return REGION_NAMES;
+  const codes = [];
+  for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) codes.push(String.fromCharCode(a, b));
+  REGION_NAMES = [];
+  for (const l of LANGS) {
+    const dn = new Intl.DisplayNames([l], { type: "region", fallback: "none" });
+    for (const c of codes.filter((x) => !OBSOLETE.has(x))) { const n = dn.of(c); if (n && n.length >= 4 && !/^[A-Z]{2}$/.test(n)) REGION_NAMES.push([c, n.toLowerCase()]); }
+  }
+  return REGION_NAMES;
+}
+export const countriesIn = (text) => {
+  const t = ` ${String(text).toLowerCase()} `;
+  return [...new Set(regionNames().filter(([, n]) => new RegExp(`[^\\p{L}]${esc(n)}[^\\p{L}]`, "u").test(t)).map(([c]) => c))];
+};
+const vatCountry = (id) => (id.slice(0, 2) === "EL" ? "GR" : id.slice(0, 2));
+export function entityCountry({ pages, iso2, host, legalName, ids }) {
+  for (const i of ids) {
+    if (i.incomplete) continue;
+    const c = i.type === "VAT" ? vatCountry(i.id) : ID_COUNTRY[i.type];
+    if (!c) continue;
+    if (c === iso2) return { status: "confirmed", basis: `identificador oficial do país (${i.type} ${i.id})`, url: i.url ?? null };
+    return { status: "conflict", basis: `identificador oficial de outro país (${i.type} ${i.id})`, url: i.url ?? null };
+  }
+  if (legalName) {
+    const p = pages.find((x) => x.url === legalName.url);
+    const at = p ? p.text.indexOf(legalName.name) : -1;
+    if (at >= 0) {
+      // Endereço = do nome até o fim da frase (ponto seguido de espaço), no máximo 220 caracteres: o que vem depois
+      // (clientes, entregas, filiais) não conta como endereço da entidade.
+      const rest = p.text.slice(at + legalName.name.length, at + legalName.name.length + 220);
+      const end = rest.search(/\.\s/);
+      const win = legalName.name + (end >= 0 ? rest.slice(0, end) : rest);
+      const found = countriesIn(win);
+      if (found.length === 1 && found[0] === iso2 && (!POSTAL[iso2] || POSTAL[iso2].test(win))) return { status: "confirmed", basis: "endereço da entidade logo depois da razão social", url: p.url };
+      if (found.length && !found.includes(iso2)) return { status: "conflict", basis: `endereço da entidade em outro país (${found.join(", ")})`, url: p.url };
+    }
+  }
+  const tld = host?.endsWith(`.${(TLD[iso2] ?? iso2).toLowerCase()}`);
+  const mentioned = pages.some((x) => countriesIn(x.text).includes(iso2));
+  if (tld || mentioned) return { status: "indicated", basis: [tld ? "domínio do país" : null, mentioned ? "menção ao país no site" : null].filter(Boolean).join(" e ") + " (só indício)", url: null };
+  return { status: "unconfirmed", basis: "nenhum endereço ou identificador do país encontrado", url: null };
 }
 const snippet = (text, re) => {
   const m = re.exec(text);
@@ -123,7 +185,7 @@ export function verifyPages({ pages, iso2, commodity, segment }) {
   const use = reach ? find(r.use) : null;
   return {
     reach, host, pages: pages.map((p) => ({ url: p.url, status: p.status, error: p.error ?? null })),
-    country: reach ? countryOk(iso2, host ?? "", all) : null,
+    country: reach ? entityCountry({ pages, iso2, host, legalName: nameAt, ids }) : null,
     ids, legalName: nameAt,
     activity, use,
     purchase: reach ? find(r.buy) : null, import: reach ? find(r.import) : null,

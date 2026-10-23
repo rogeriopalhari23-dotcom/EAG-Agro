@@ -35,7 +35,7 @@ export const SEGMENT_MIN = 5; // candidatas pertinentes por segmento abaixo das 
 export const SCOPE_LIMIT = { segment: 2, company: 3 }; // consultas por segmento (busca ou rodada) e por empresa no mês
 export const VERIFY_MAX = 12; // sites conferidos por consulta (página inicial + até 2 internas cada)
 export const WEB_LABEL = "Busca web complementar (Brave Search)";
-export const STORAGE_NOTICE = "Da busca web, só o domínio é usado: o Compass abre o site da própria empresa e confere os dados lá. Título, descrição e link do resultado não são gravados (direito de armazenamento do plano da Brave não confirmado).";
+export const STORAGE_NOTICE = "Da busca web, só o domínio é usado: o Compass abre o site da própria empresa e confere os dados lá. Ao registrar uma candidata, esse domínio é gravado como site da empresa. Título, descrição e link do resultado não são gravados. O direito de armazenamento do plano da Brave, inclusive do domínio, ainda não foi confirmado.";
 
 // ---------- executor e orçamento ----------
 // Executor único: só o ambiente marcado com WEB_SEARCH_EXECUTOR=1 (a prévia local, que desconta o consumo já registrado
@@ -146,16 +146,20 @@ async function pool(items, n, fn) {
 
 // ---------- identidade (determinística; ambiguidade fica para a pessoa) ----------
 const idKey = (v) => String(v ?? "").replace(/[^0-9A-Z]/gi, "").toUpperCase();
-const sameId = (pageId, c) => c.registration_id && String(c.registration_id_type ?? "").toUpperCase() === pageId.type && idKey(c.registration_id) === idKey(pageId.id);
-// Mesmo identificador oficial no país = mesma empresa (registro de comércio HR exige também a razão social, porque o
-// número só é único por tribunal). Mesmo domínio só conta com razão social ou identificador coincidentes; domínio de
-// grupo, de outro país ou de várias empresas cadastradas fica pendente. Nunca funde nem altera o cadastro existente.
+const isHr = (i) => /^HR[AB]$/.test(i.type);
+// Registro de comércio alemão compara tipo + tribunal + número; sem o tribunal na fonte (incompleto) não compara nada.
+const sameId = (pageId, c) => !pageId.incomplete && c.registration_id && String(c.registration_id_type ?? "").toUpperCase() === pageId.type && idKey(c.registration_id) === idKey(pageId.id);
+// Mesmo identificador oficial no país = mesma empresa. No registro de comércio, tipo + tribunal + número; a razão
+// social só confere (diferente → revisão). Mesmo domínio só conta com razão social ou identificador coincidentes;
+// domínio de grupo, de outro país ou de várias empresas cadastradas fica pendente. Nunca funde nem altera o cadastro.
 export async function resolveIdentity(env, tenant, iso2, v) {
   const rows = (await s(env, "SELECT id,legal_name,country_code,website,registration_id,registration_id_type FROM companies WHERE tenant_id=? AND (country_code=? OR website IS NOT NULL)", tenant, iso2).all()).results;
   const name = v.legalName?.name ?? null;
   const nameEq = (c) => name && normalizeName(c.legal_name) === normalizeName(name);
   const view = (c) => ({ companyId: c.id, name: c.legal_name, country: c.country_code, registration: c.registration_id ? `${c.registration_id_type} ${c.registration_id}` : null });
-  const byId = rows.filter((c) => c.country_code === iso2 && v.ids.some((i) => sameId(i, c) && (!/^HR[AB]$/.test(i.type) || nameEq(c))));
+  const byId = rows.filter((c) => c.country_code === iso2 && v.ids.some((i) => sameId(i, c)));
+  const hrOnly = byId.length === 1 && !v.ids.some((i) => !isHr(i) && sameId(i, byId[0]));
+  if (hrOnly && name && !nameEq(byId[0])) return { decision: "ambiguous", reason: "mesmo registro de comércio (tribunal e número), mas razão social diferente: conferir", candidates: byId.map(view) };
   if (byId.length === 1) return { decision: "same_company", companyId: byId[0].id, basis: `mesmo identificador oficial no país (${byId[0].registration_id_type} ${byId[0].registration_id})`, candidates: byId.map(view) };
   if (byId.length > 1) return { decision: "ambiguous", reason: "identificador do site coincide com mais de uma empresa cadastrada", candidates: byId.map(view) };
   const sameHost = rows.filter((c) => hostOf(c.website ?? "") === v.host);
@@ -172,7 +176,9 @@ export async function resolveIdentity(env, tenant, iso2, v) {
 export function readiness(v, identity) {
   if (!v.reach) return { status: "unreachable", reasons: ["site sem resposta ou sem texto (falha não é ausência; tente de novo depois)"] };
   const reasons = [];
-  if (v.country === false) reasons.push("país do site não confirmado");
+  // País da ENTIDADE: só registro oficial ou endereço da própria entidade confirmam; domínio e menções são indício.
+  if (v.country?.status === "conflict") reasons.push(`país da entidade diferente do país da busca (${v.country.basis})`);
+  else if (v.country?.status !== "confirmed") reasons.push(`país da entidade não confirmado (${v.country?.basis ?? "sem dado"}): confira o endereço no aviso legal ou o registro oficial`);
   if (!v.activity) reasons.push("atividade do segmento não reconhecida no site");
   if (v.nonBuyer) reasons.push("o site parece de atividade não compradora (notícia, equipamento, serviço)");
   if (!v.legalName) reasons.push("razão social não encontrada no site (informe a que está no aviso legal)");
@@ -277,8 +283,8 @@ async function persistForeign(env, actor, rid, { x, country, p, segment, v, revi
     reused = true;
   } else {
     const legalName = v.legalName?.name ?? str(review?.legalName, "razão social", 250);
-    // Registro de comércio (HR) não é único fora do tribunal: não entra como identificador do cadastro.
-    const id0 = v.ids.find((i) => !/^HR[AB]$/.test(i.type)) ?? null;
+    // Identificador do cadastro: o nacional (IVA etc.); na falta, o registro de comércio só com o tribunal ("Tribunal Número").
+    const id0 = v.ids.find((i) => !isHr(i)) ?? v.ids.find((i) => isHr(i) && !i.incomplete) ?? null;
     companyId = (await ensureForeignCompany(env, actor, rid, {
       campaignId: x.campaign_id, legalName, registrationId: id0?.id, registrationIdType: id0?.type,
       website: `https://${v.host}/`, sourceLabel: label, sourceUrl: (v.legalName?.url ?? v.pages[0].url),

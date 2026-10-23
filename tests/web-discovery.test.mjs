@@ -171,7 +171,7 @@ test("conferência automática e registro em lote: só o domínio vem da busca; 
   const v = (host) => res.items.find((x) => x.host === host).verification;
   assert.equal(v("alfa.invalid").status, "ready", JSON.stringify(v("alfa.invalid").reasons));
   assert.deepEqual(v("alfa.invalid").legalName, { name: "Kaffeeimport Alfa GmbH", url: "https://alfa.invalid/impressum" });
-  assert.deepEqual(v("alfa.invalid").ids.map((x) => `${x.type} ${x.id}`), ["HRB 99001", "VAT DE123456789"]);
+  assert.deepEqual(v("alfa.invalid").ids.map((x) => `${x.type} ${x.id}`), ["HRB Hamburg 99001", "VAT DE123456789"]);
   assert.ok(v("alfa.invalid").pages.every((p) => !p.url.includes("ref=busca")), "o link profundo do resultado não é aberto");
   assert.match(v("grupo.invalid").reasons.join(" "), /mesmo site de empresa cadastrada/);
   assert.match(v("ohne.invalid").reasons.join(" "), /razão social não encontrada/);
@@ -259,4 +259,77 @@ test("rodada: lacuna por segmento da configuração; conferência automática; r
   // Pesquisa assistida manual vinda da busca web continua exigindo a página original.
   const bad = await api(`/api/rounds/${open}/candidates`, "POST", { intake: "assisted", candidate: { name: "Manual (fictícia)", sourceUrl: "https://www.google.com/search?q=x", origin: "web_search", verifiedOnOriginalPage: true } });
   assert.equal(bad.data.error.code, "not_original_page");
+});
+
+test("país da entidade: menções a vários países, domínio e filiais são indício; só registro oficial ou endereço da própria entidade confirmam; sem confirmação, nada entra sozinho", async (t) => {
+  const { env, DB, searchId } = await world(t);
+  await freeSourcesRun(env, searchId);
+  const MULTI = {
+    // Fala de muitos países (mercados, filiais), sem endereço da entidade nem identificador: só indício.
+    "https://mercados.invalid/": page("Mercados Kaffee GmbH · Großhandel mit Rohkaffee. Wir beliefern Kunden in Deutschland, Österreich, Italien, Spanien und Brasilien; Filialen in der Schweiz."),
+    // Endereço da própria entidade em outro país (Áustria), embora atenda a Alemanha: conflito.
+    "https://wien.invalid/": page("Wien Kaffee GmbH · Ringstraße 1, 1010 Wien, Österreich. Großhandel mit Rohkaffee, Lieferung nach Deutschland."),
+    // IVA de outro país: conflito, mesmo com domínio .de.
+    "https://kaffee-at.de/": page("Alpen Kaffee GmbH · Großhandel mit Rohkaffee in Deutschland. UID / USt-IdNr.: ATU12345678"),
+    // Endereço da entidade na Alemanha logo depois da razão social: confirmado.
+    "https://hafen.invalid/": page("Hafen Kaffee GmbH · Kaiserkai 5, 20457 Hamburg, Deutschland. Großhandel mit Rohkaffee; wir beliefern auch Österreich und Italien."),
+  };
+  const deps = { fetch: brave(Object.keys(MULTI).map((u) => r("x", u))), siteFetch: sites(MULTI), now: () => AT };
+  const res = await wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, deps);
+  const v = (host) => res.items.find((x) => x.host === host).verification;
+  assert.equal(v("mercados.invalid").country.status, "indicated");
+  assert.match(v("mercados.invalid").reasons.join(" "), /país da entidade não confirmado/);
+  assert.equal(v("wien.invalid").country.status, "conflict");
+  assert.match(v("wien.invalid").country.basis, /AT/);
+  assert.equal(v("kaffee-at.de").country.status, "conflict", "domínio .de não vence o IVA austríaco");
+  assert.equal(v("hafen.invalid").country.status, "confirmed");
+  assert.equal(v("hafen.invalid").status, "ready");
+  const out = await wd.foreignWebRegister(req({ segment: "trader", items: res.items.map((x) => ({ origin: x.origin })) }), env, admin, "rid", searchId, deps);
+  assert.deepEqual([out.counts.registered, out.counts.review], [1, 3], "só a confirmada entra; as demais aguardam decisão");
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM companies WHERE country_code='DE' AND website IN ('https://mercados.invalid/','https://wien.invalid/','https://kaffee-at.de/')").get().n, 0);
+});
+
+test("registro de comércio alemão: identidade por tipo + tribunal + número; mesmo número em outro tribunal ou sem tribunal não funde; cadastros preservados", async (t) => {
+  const { env, api, DB, searchId } = await world(t);
+  await freeSourcesRun(env, searchId);
+  const mk = (legalName, registrationId) => api("/api/companies", "POST", { legalName, countryCode: "DE", sourceLabel: "Teste (fictício)", registrationId, registrationIdType: "HRB" }).then((x) => x.data.id);
+  const nord = await mk("Nord Kaffee GmbH", "Hamburg 12345");
+  const sued = await mk("Süd Kaffee GmbH", "12345"); // cadastro antigo sem o tribunal
+  const before = DB.raw.prepare("SELECT id,legal_name,registration_id,registration_id_type,website FROM companies ORDER BY id").all();
+  const addr = (city, plz) => `Straße 1, ${plz} ${city}, Deutschland.`;
+  const HR = {
+    "https://nord.invalid/": page(`Nord Kaffee GmbH · ${addr("Hamburg", "20457")} Amtsgericht Hamburg HRB 12345. Großhandel mit Rohkaffee.`),
+    "https://muenchen.invalid/": page(`Isar Kaffee GmbH · ${addr("München", "80331")} Registergericht: Amtsgericht München, HRB 12345. Großhandel mit Rohkaffee.`),
+    "https://ohnegericht.invalid/": page(`Süd Kaffee GmbH · ${addr("Stuttgart", "70173")} Handelsregister HRB 12345. Großhandel mit Rohkaffee.`),
+    "https://umbenannt.invalid/": page(`Neuer Name Kaffee GmbH · ${addr("Hamburg", "20457")} HRB 12345, Amtsgericht Hamburg. Großhandel mit Rohkaffee.`),
+  };
+  const deps = { fetch: brave(Object.keys(HR).map((u) => r("x", u))), siteFetch: sites(HR), now: () => AT };
+  const res = await wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, deps);
+  const v = (host) => res.items.find((x) => x.host === host).verification;
+  assert.deepEqual(v("nord.invalid").ids.find((x) => x.type === "HRB"), { type: "HRB", id: "Hamburg 12345", court: "Hamburg", number: "12345", url: "https://nord.invalid/" });
+  assert.equal(v("nord.invalid").identity.decision, "same_company", "tipo, tribunal e número iguais");
+  assert.equal(v("nord.invalid").identity.companyId, nord);
+  assert.equal(v("muenchen.invalid").identity.decision, "new", "mesmo número em outro tribunal é outra empresa");
+  assert.equal(v("ohnegericht.invalid").ids.find((x) => x.type === "HRB").incomplete, true);
+  assert.equal(v("ohnegericht.invalid").identity.decision, "ambiguous", "sem tribunal não compara; razão social igual fica para revisão");
+  assert.equal(v("umbenannt.invalid").identity.decision, "ambiguous", "mesmo tribunal e número com razão social diferente: conferir");
+  const out = await wd.foreignWebRegister(req({ segment: "trader", items: res.items.map((x) => ({ origin: x.origin })) }), env, admin, "rid", searchId, deps);
+  assert.deepEqual([out.counts.linked, out.counts.registered, out.counts.review], [1, 1, 2]);
+  const isar = DB.raw.prepare("SELECT registration_id,registration_id_type FROM companies WHERE website='https://muenchen.invalid/'").get();
+  assert.deepEqual({ ...isar }, { registration_id: "München 12345", registration_id_type: "HRB" }, "nova empresa guarda tribunal e número");
+  for (const b of before) assert.deepEqual(DB.raw.prepare("SELECT id,legal_name,registration_id,registration_id_type,website FROM companies WHERE id=?").get(b.id), b, "cadastros existentes intactos");
+  assert.ok(sued);
+});
+
+test("consulta registrada (tipo, custo, chamadas) e falhas da Brave: 402 sem crédito e erro do provedor viram falha registrada, nunca lista vazia", async (t) => {
+  const { env, DB, searchId } = await world(t);
+  await freeSourcesRun(env, searchId);
+  await wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([r("Sem site", "https://www.europages.de/x")]), siteFetch: sites({}), now: () => AT });
+  const src = DB.raw.prepare("SELECT * FROM foreign_search_sources WHERE source_label=? ORDER BY recorded_at").get(wd.WEB_LABEL);
+  assert.deepEqual([src.source_kind, src.api_calls, src.cost_usd, src.result_count], ["web_research", 1, 0.005, 1]);
+  assert.match(src.query_text, /Rohkaffee Import Großhandel \(país DE, idioma de\)/);
+  const nb = await world(t);
+  await freeSourcesRun(nb.env, nb.searchId);
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), nb.env, admin, "rid", nb.searchId, { fetch: async () => new Response("{}", { status: 402 }), now: () => AT }), (e) => e.code === "web_search_no_balance");
+  assert.equal(nb.DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_sources WHERE source_label=? AND note LIKE 'FALHA:%'").get(wd.WEB_LABEL).n, 1);
 });

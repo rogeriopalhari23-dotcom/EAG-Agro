@@ -3977,7 +3977,7 @@ function webItem(it, { register, allowLink }) {
   const lines = [
     v.legalName ? `Razão social: ${v.legalName.name} (${v.legalName.url})` : "Razão social: não encontrada no site",
     v.ids?.length ? `Identificadores: ${v.ids.map((x) => `${x.type} ${x.id}`).join(", ")}` : "Identificadores: nenhum publicado",
-    `País: ${v.country === true ? "confirmado no site" : v.country === false ? "não confirmado" : "—"}`,
+    `País da entidade: ${v.country ? `${{ confirmed: "confirmado", indicated: "só indício", unconfirmed: "não confirmado", conflict: "outro país" }[v.country.status]} — ${v.country.basis}` : "—"}`,
     v.activity ? `Atividade (${v.activity.url}): “${v.activity.quote}”` : "Atividade do segmento: não reconhecida",
     v.purchase || v.import ? `Declaração própria (sinal, não prova): “${(v.import ?? v.purchase).quote}”` : null,
     v.brazil ? "Menciona o Brasil (não comprova importação)" : null,

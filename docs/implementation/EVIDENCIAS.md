@@ -4009,3 +4009,13 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - Só ocorreram os dois bloqueios provocados (503 do diretório e 422 da decisão sem motivo).
   - Nenhum outro erro HTTP, de script ou de CSP.
 - Nenhuma consulta paga nova; nenhuma publicação, mudança de produção, exploração contínua ou contato.
+
+## 2026-10-23 — Fechamento da integração local da Brave
+
+- Estado único em `revisao-2026-10-22/INTEGRACAO-BRAVE.md`, seção "Estado de fechamento".
+- **País da entidade:** confirmado só por identificador oficial do país ou pelo endereço da própria entidade (trecho que vai da razão social até o fim da frase). Domínio e menções são indício; sem confirmação, a candidata vai para revisão. Teste com página que cita vários países, sede em outro país e IVA estrangeiro em domínio `.de`.
+- **Registro de comércio alemão:** identidade por tipo + tribunal + número. Mesmo número em outro tribunal é outra empresa; sem tribunal, o número não compara nem funde; razão social diferente vai para revisão; cadastros existentes ficam intactos.
+- **Contagem rastreada:** 615 → 626 (`d79a9c7`/`85a0cf2`) → 624 (`146c2de`, testes reorganizados e duas coberturas perdidas: erro 402 e custo da consulta) → 627 (coberturas restauradas e duas regressões novas).
+- **Correção do registro anterior:** o domínio obtido pela Brave **é gravado** como site da empresa quando a candidata é registrada. A entrada anterior dizia que nenhum dado vindo da Brave era persistido, e isso não era exato. A pendência de armazenamento inclui o domínio.
+- **Testes:** suíte 627 + 2 + 37, com a ponte e suas dependências, 0 falhas. Edge 33/33 na prévia de demonstração.
+- Nenhuma consulta paga nova, publicação ou contato.

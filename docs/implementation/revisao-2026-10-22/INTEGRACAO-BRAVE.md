@@ -1,12 +1,37 @@
 # Integração local da Brave como fonte complementar (23/10/2026)
 
-Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAVE.md`). Não houve publicação, mudança de produção, exploração contínua nem mensagem. T11, supressões, sanções, aprovações e as regras de qualificação e contato seguem como estavam.
+Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAVE.md`). Não houve publicação, mudança de produção, exploração contínua nem contato comercial. T11, supressões, sanções, aprovações e as regras de qualificação e contato seguem como estavam.
+
+## Estado de fechamento (resumo único)
+
+**Implementado e testado localmente** no ramo `revisao-compass-20261022`, sem publicação:
+- Busca web complementar por segmento comercial, só quando as fontes gratuitas deixam lacuna (seção 1).
+- Orçamento reservado antes de cada chamada e executor único, que é a prévia local.
+- Conferência automática do site da própria empresa:
+  - país da entidade, só por registro oficial ou endereço da entidade (seção 2);
+  - identificadores, com o registro de comércio alemão por tipo + tribunal + número (seção 3);
+  - razão social, atividade e declarações próprias.
+- Identidade determinística, com revisão humana só nas ambiguidades.
+- Registro em lote das candidatas sem pendência.
+- "Buscar perfis públicos" na tela da empresa.
+- Interface no Radar Internacional, nas rodadas e na aba "Contatos e pessoas"; CSP sem atributo `style`; favicon.
+- Comparação reproduzível por roteiro genérico.
+
+**Verificações simuladas.** Nada saiu para a rede: Brave, fontes, sites (`.invalid`) e empresas fictícias.
+- `tests/web-discovery.test.mjs`: 10 testes.
+- `tests/comparacao.test.mjs`: 2 testes.
+- Suíte completa no código final: 627 principais, 2 do Worker e 37 da ponte (com as dependências instaladas), sem falhas.
+- Edge, na prévia de demonstração: Radar Internacional, rodada e perfis. Os únicos erros são os dois bloqueios provocados (seção 6).
+
+**Verificações reais**, em 23/10, antes das revisões finais e pelo executor único: 2 consultas, com o consumo indo de 28 para 30 de 900. Uma rodada sem fonte gratuita aplicável trouxe 13 sites para conferir; uma busca de perfis não teve correspondência. Nada da resposta foi gravado. Nas revisões finais não houve consulta paga nova.
+
+**Pendências externas:**
+- **Direito de armazenamento do plano da Brave, inclusive do domínio.** O domínio obtido pela Brave **é gravado** como site da empresa (`companies.website`) quando uma candidata é registrada, depois de o Compass ler o próprio site. Os demais campos gravados vêm desse site. Título, descrição, link profundo e posição do resultado não são gravados. Se o plano não permitir guardar nem o domínio, é preciso desligar o registro a partir da busca web, que fica num único ponto (`persistForeign` e `roundWebRegister` em `src/web-discovery.js`). Confirmar no painel da conta ou com o suporte (searchapi-support@brave.com).
+- **Uso fora da prévia local:** autorizar o segredo e a publicação, e decidir o orçamento por máquina.
 
 ## 1. Quando a Brave complementa a pesquisa (regra única, por segmento)
 
-Módulos: `src/web-discovery.js` e `src/commodity-vocab.js`.
-
-**Segmentos.** Cada commodity tem os segmentos comerciais procurados, definidos por família de produto. Nunca por país ou pelos pares testados.
+**Segmentos por família de produto** (`src/commodity-vocab.js`), nunca por país ou pelos pares testados:
 
 | Família | Segmentos |
 |---|---|
@@ -14,138 +39,140 @@ Módulos: `src/web-discovery.js` e `src/commodity-vocab.js`.
 | Açúcar | indústrias de alimentos e bebidas; importadores e atacadistas |
 | Milho e sorgo | fábricas de ração; amido e moagem; destilarias; importadores e atacadistas |
 | Farelos e coprodutos | fábricas de ração; importadores e atacadistas |
-| Demais famílias | consumidoras/processadoras; importadores e atacadistas |
+| Demais | consumidoras/processadoras; importadores e atacadistas |
 
-Nas rodadas, os segmentos são os da própria configuração, com o rótulo já no idioma dela.
+Nas rodadas, valem os segmentos da própria configuração.
 
-**Avaliação de cada segmento, na ordem abaixo.** A primeira regra que se aplica decide.
+**Avaliação de cada segmento**, na ordem; a primeira regra que se aplica decide:
+1. Fonte gratuita que cobre o segmento e ainda não rodou: bloqueado.
+2. Validação automática da fonte ainda pendente: bloqueado.
+3. Pelo menos 5 candidatas pertinentes ao segmento: coberto.
+   - Pertinente = mesmo papel, atividade reconhecida, site para conferir e não descartada.
+4. Mesma consulta já feita com sucesso: bloqueado, porque o resultado não é guardado.
+5. Nos demais casos, lacuna, com o motivo na tela.
 
-1. Existe fonte gratuita que cobre o segmento e ainda não rodou: **bloqueado**. Rode a fonte antes.
-2. A fonte gratuita respondeu, mas a validação automática dela ainda não terminou (perfis do diretório): **bloqueado**. Termine a validação antes.
-3. Há pelo menos 5 candidatas pertinentes ao segmento: **coberto**. Pertinente é a candidata com o mesmo papel, a atividade do segmento reconhecida no código, etiqueta ou nome da fonte, site para conferir, e que não foi descartada.
-4. A mesma consulta já foi feita com sucesso: **bloqueado**. Repetir só gasta orçamento, porque o resultado não é guardado.
-5. Nos demais casos há **lacuna** e a busca web é liberada. O motivo aparece na tela: nenhuma fonte cobre o segmento, as fontes falharam, ou há menos de 5 pertinentes.
+Comprovar compra é etapa de qualificação: aparece à parte e nunca conta como cobertura.
 
-**Exemplos.**
-- Doze torrefações cobrem as torrefações, mas não os importadores de café verde. Esse segmento continua com lacuna. Há teste e verificação no Edge.
-- Fábricas de ração não cobrem amido e moagem.
-- Cobertura não é comprovação. Cada segmento mostra, à parte, quantas pertinentes têm sinal próprio de compra ou importação, porque comprovar compra é etapa de qualificação. Achar fábricas de ração não comprova compra de milho, e a busca web não é usada para isso.
+Orçamento:
+- reserva atômica antes de cada chamada, com teto de 900 por mês;
+- 2 consultas por segmento no mês e 3 por empresa nos perfis;
+- falha e retentativa consomem.
 
-**Orçamento** (sem mudança de teto ou de executor):
-- reserva atômica antes de cada chamada, com teto de 900 consultas por mês;
-- 2 consultas por segmento no mês e 3 por empresa na busca de perfis;
-- falha e retentativa consomem a reserva;
-- só a prévia local usa a chave (executor único), descontando o consumo já registrado;
-- a contagem local não controla o uso da mesma chave em outra máquina.
+## 2. País da entidade
 
-## 2. Identidade das empresas
+O país da entidade só é **confirmado** por um de dois caminhos (`entityCountry`, em `src/site-verification.js`):
+- **identificador oficial do país:** IVA com o prefixo do país, P.IVA, CIF, RUT, CNPJ, ou registro de comércio alemão com tribunal;
+- **endereço da própria entidade:** na página onde está a razão social, o trecho que vai do nome até o fim da frase. Esse trecho precisa ter o nome do país, o código postal no formato do país quando ele é conhecido, e nenhum outro país.
 
-O domínio ajuda a conciliar, mas não basta para fundir cadastros nem para atribuir a commodity. A regra é determinística (`resolveIdentity`):
+Os demais casos não confirmam:
+- identificador ou endereço de outro país: **conflito**;
+- domínio de topo ou menção ao país em qualquer parte do site (clientes, filiais, mercados atendidos): só **indício**;
+- sem nenhum desses sinais: **não confirmado**.
+
+Sem confirmação, a candidata vai para revisão e não entra sozinha como empresa daquele país. Na revisão, a decisão exige motivo.
+
+Testado com quatro páginas:
+- uma página que cita vários países e filiais: indício;
+- uma entidade sediada na Áustria que entrega na Alemanha: conflito;
+- um domínio `.de` com IVA austríaco: conflito;
+- um endereço alemão logo depois da razão social: confirmado.
+
+## 3. Identidade das empresas
 
 | Situação | Decisão |
 |---|---|
-| Identificador oficial do site (IVA, P.IVA, CIF, RUT, CNPJ) igual ao de uma empresa do mesmo país | mesma empresa: só se acrescenta a relação com a commodity |
-| Registro de comércio (HRB/HRA) igual | só com a mesma razão social, porque o número é único apenas dentro do tribunal |
-| Mesmo site de uma empresa do país, com razão social ou identificador coincidente | mesma empresa |
-| Mesmo site sem coincidência, ou site usado por várias empresas | **revisão**: pode ser outra empresa ou unidade do grupo |
-| Mesmo site de empresa de outro país | **revisão**: possível grupo; a relação nunca passa de um país para outro |
-| Razão social igual, sem site nem identificador em comum | **revisão** |
+| Identificador nacional (IVA, P.IVA, CIF, RUT, CNPJ) igual no mesmo país | mesma empresa: só se acrescenta a relação com a commodity |
+| Registro de comércio alemão com o mesmo tipo, tribunal e número | mesma empresa; razão social diferente vai para revisão, porque o nome só confere |
+| Mesmo número em outro tribunal | outra empresa |
+| Número sem tribunal na fonte | incompleto: não compara nada e não funde |
+| Mesmo site com razão social ou identificador coincidente | mesma empresa |
+| Mesmo site sem coincidência, de outro país ou de várias empresas | revisão |
+| Razão social igual sem site ou identificador em comum | revisão |
 | Nenhuma coincidência | empresa nova |
 
-Uma empresa já cadastrada nunca é alterada. Razão social, identificador, site, país, unidades e relações de outras commodities continuam como estavam.
+Uma empresa nova sem identificador nacional guarda o registro de comércio como "Tribunal Número", com o tipo. Cadastros existentes nunca são alterados: o teste confere razão social, identificador e site antes e depois. A relação com a commodity fica no nível da empresa, e a unidade compradora é definida na qualificação.
 
-A relação com a commodity fica no nível da empresa. Se ela tem mais de uma unidade, a tela avisa que a unidade compradora fica a definir na qualificação. O registro de comércio (HR) não entra como identificador do cadastro.
+## 4. O que é gravado, e de onde vem cada dado
 
-## 3. O que é gravado, e de onde vem cada dado
-
-Da resposta da Brave o Compass usa **só o domínio**. Com ele, o próprio Compass abre a página inicial e até duas páginas internas encontradas nela: aviso legal, contato, quem somos. O link profundo do resultado nunca é aberto (`src/site-verification.js`).
-
-**Nunca gravado:** título, descrição, link profundo e posição do resultado, nem a associação entre consulta e resultado. Esses dados aparecem na tela apenas como orientação, marcados "não é gravado".
-
-**Gravado no registro de uma candidata:**
+Da resposta da Brave, o Compass usa só o domínio. O link profundo do resultado nunca é aberto. Ao registrar uma candidata, o domínio é gravado como site da empresa. Essa é a pendência de armazenamento do resumo.
 
 | Campo | Origem |
 |---|---|
-| Razão social | Texto da página do site com a forma jurídica (GmbH, Srl, S.A., Ltda...), mais a URL dessa página (`companies.source_url`). Sem forma jurídica, vai para revisão e quem informa é a pessoa |
-| Identificador oficial e tipo | Página do site, com validação de dígitos quando há regra pública (CNPJ, RUT) |
-| Site | Domínio que o Compass abriu e de onde leu os dados |
-| Atividade (`activity_text`, `activity_source`) | Trecho da página que mostra a atividade do segmento, com a URL e a data |
-| Perfil comprador | Classe "possível" pelo segmento: consumidora final ou trader/distribuidor. Base: o trecho e a página. É indício |
-| Condições (importa do Brasil, compra a commodity, usa como insumo) | Sempre **pendentes** |
-| Evidência | Declaração própria de compra ou importação no site, gravada como evidência **pendente**, com trecho, página e data. Nunca confirma condição |
-| Fonte na busca | "Site da própria empresa, lido pelo Compass em DATA (domínio encontrado por busca web complementar)" |
-| Decisão de revisão | Na auditoria: quem decidiu, a decisão e o motivo, que é obrigatório |
+| Site (`website`) | Domínio que veio da Brave e foi aberto pelo Compass |
+| Razão social e página de origem (`source_url`) | Texto do site com a forma jurídica. Na revisão, a razão social é informada pela pessoa |
+| Identificador oficial e tipo | Página do site, com validação de dígitos quando há regra pública. Registro de comércio só com tribunal |
+| Atividade (`activity_text`, `activity_source`) | Trecho do site, com a URL e a data |
+| Perfil comprador | Classe "possível" pelo segmento; é indício |
+| Condições | Sempre pendentes |
+| Evidência | Declaração própria de compra ou importação no site, gravada como evidência pendente |
+| Vínculo com a busca | Rótulo "Site da própria empresa, lido pelo Compass em DATA (domínio encontrado por busca web complementar)" |
+| Consulta | Texto da consulta, país, idioma, contagem, custo e lacuna, em `foreign_search_sources` ou `round_source_calls`. Sem os resultados |
+| Decisão de revisão | Na auditoria: quem decidiu, a decisão e o motivo |
 
-**Gravado na sugestão de pessoa.** O formulário não traz nada pré-preenchido do resultado. A pessoa copia do perfil público aberto o endereço `linkedin.com/in/…`, o nome e o cargo, e marca que copiou dali.
-- A pessoa entra como "contato a validar", com o cargo não verificado e a responsabilidade de compra pendente.
-- Fica gravada uma nota dizendo que o perfil foi localizado por busca web e que os dados foram copiados do perfil aberto.
-- Marcar que copiou não confirma vínculo atual nem poder de decisão.
+**Nunca gravado:** título, descrição, link profundo e posição do resultado, nem a associação entre consulta e resultado.
 
-**Bloqueado até confirmar o plano.** A documentação da Brave condiciona guardar resultados a um plano com direito de armazenamento. Até essa confirmação, no painel da conta ou com o suporte (searchapi-support@brave.com), nenhum dado vindo da Brave é persistido.
-- O domínio só chega ao cadastro depois de o Compass ler o próprio site da empresa, que passa a ser a fonte.
-- Se a confirmação disser que nem o domínio pode ser guardado, a regra muda num único ponto: o registro em lote.
+**Pessoas:** nada vem pré-preenchido do resultado. A pessoa copia do perfil aberto o endereço, o nome e o cargo, e entra como contato a validar.
 
-## 4. Automação e revisão por exceção
+## 5. Automação e revisão por exceção
 
-- **Sem clique da pessoa:**
-  - validação dos perfis do diretório logo depois da descoberta;
-  - conferência dos sites de cada resultado (até 12 por consulta);
-  - identidade;
-  - classificação em "sem pendência", "revisar" ou "site sem resposta".
-- **Registro em lote:** um botão registra todas as candidatas sem pendência, como "empresa encontrada". O servidor lê os sites de novo e não aceita dados vindos do navegador.
-- **Revisão humana**, só para: identidade ambígua, país não confirmado, atividade não reconhecida, razão social ausente e sinal de atividade não compradora. A pessoa escolhe "é esta empresa" ou "é outra empresa", pode informar a razão social, e o motivo é obrigatório.
-- **Nada disso** confirma compra, importação do Brasil, GMO, vínculo ou poder de decisão, nem libera contato. As regras de qualificação, triagem, ficha e envio continuam as mesmas.
+- **Sem clique da pessoa:** validação dos perfis do diretório, conferência dos sites, país da entidade, identidade e classificação.
+- **Registro em lote:** um botão registra todas as candidatas sem pendência. O servidor lê os sites de novo e não aceita dados vindos do navegador.
+- **Revisão humana** só para identidade ambígua, país não confirmado ou em conflito, atividade não reconhecida, razão social ausente e sinal de atividade não compradora.
+- **Nada** confirma compra, importação do Brasil, GMO, vínculo ou poder de decisão, nem libera contato.
 
-## 5. Verificações
+## 6. Verificações
 
-**Simuladas.** Nada saiu para a rede: Brave, fontes, sites (domínios `.invalid`) e empresas fictícias.
-- `tests/web-discovery.test.mjs`, 7 testes:
-  - 12 torrefações gratuitas e importadores ainda descobertos;
-  - validação pendente e consulta repetida bloqueiam;
-  - segmentos por família;
-  - orçamento com pedidos simultâneos, desconto do consumo registrado, teto e retentativas;
-  - executor único;
-  - conferência automática e registro em lote: domínio compartilhado, outro país, sem razão social, sem resposta e mesmo IVA relaciona sem alterar o cadastro;
-  - o que é gravado e nada do resultado no banco;
-  - perfis;
-  - rodada.
-- `tests/comparacao.test.mjs`, 2 testes. As regras agora são as mesmas do Compass, sem cópia.
+**Contagem dos testes principais**, rastreável pelos commits:
 
-**Edge.** Prévia de demonstração, dados marcados "(fictícia)", sem rede: 33 de 33 verificações OK.
-- **Radar Internacional.**
-  - A lista mensal da prévia foi gerada e a busca "Alemanha × café" foi aberta.
-  - As fontes gratuitas oferecidas foram o diretório e o mapa. Antes delas, a busca web ficou bloqueada.
-  - O mapa trouxe 12 torrefações fictícias. O diretório falhou, e a falha apareceu como falha.
-  - Torrefações cobertas e importadores com lacuna.
-  - Conferência: 1 sem pendência, 2 para revisar e 1 sem resposta; diretório e notícia ficaram fora.
-  - Registro em lote de 1 candidata. A decisão sem motivo foi recusada; com motivo, a candidata foi relacionada à empresa do grupo. Uma razão social informada na revisão gerou registro.
-  - As empresas apareceram na busca, e nada do resultado de busca foi gravado.
-- **Rodada.** Lacuna por segmento, conferência e registro pela pesquisa assistida.
-- **Perfis.** Contagens, incertezas e formulário sem pré-preenchimento; a pessoa entra a validar.
-- **Erros.** Só ocorreram os dois bloqueios provocados, e o teste exige ambos:
-  - o diretório fora do ar na prévia (503 `source_unavailable`);
-  - a decisão sem motivo (422 `invalid_field`).
-  - Qualquer outro erro HTTP, de script ou de CSP reprova a verificação. Nenhum ocorreu.
-- **CSP corrigida sem afrouxar a política.** O painel aplica estilo pelo CSSOM, sem atributo `style`. A política continua `style-src 'self'`.
-- **Favicon:** `public/favicon.svg`, servido como `image/svg+xml`.
+| Momento | Total | Testes da busca web | O que mudou |
+|---|---|---|---|
+| Antes da integração (`b4052b9`) | 615 | 0 | — |
+| `d79a9c7` + `85a0cf2` | 626 | 9 + 2 da comparação | Entrada da integração |
+| `146c2de` | 624 | 7 + 2 | Reorganização com a mudança de critério (detalhe abaixo) |
+| Fechamento | 627 | 10 + 2 | Restaurados os testes de custo, tipo e erro 402; acrescentados os de país da entidade e de registro de comércio |
 
-**Reais** (antes desta revisão, pelo executor único): 2 consultas; consumo de 28 para 30 de 900; nenhum dado de resposta gravado. Nesta revisão, nenhuma consulta paga nova.
+Os 615 testes que já existiam antes da integração não mudaram.
 
-## 6. Comparação reproduzível
+Em `146c2de`, os 9 testes da busca web foram reorganizados assim:
+- **Substituídos, porque o critério mudou:**
+  - "lacuna... 10 candidatas" passou a ser "lacuna por segmento";
+  - "resultado não é gravado" e "registro só pela página original" (endpoint manual retirado) viraram "conferência automática e registro em lote", que verifica no banco que nada do resultado foi gravado.
+- **Agrupados:**
+  - "orçamento" e "falha e retentativa" viraram um teste só;
+  - "consulta para todas as commodities" foi para "segmentos por família".
+- **Mantidos:** executor único, perfis e rodada.
+- **Coberturas perdidas, agora restauradas:** o erro 402 (sem crédito) e a conferência de tipo, custo e chamadas da consulta registrada voltaram no teste "consulta registrada e falhas da Brave".
+
+**Edge**, na prévia de demonstração, com dados marcados "(fictícia)" e sem rede:
+- **Radar Internacional:**
+  - lista mensal gerada e busca "Alemanha × café" aberta;
+  - diretório e mapa oferecidos como fontes gratuitas; antes deles, busca web bloqueada;
+  - 12 torrefações fictícias; o diretório falhou e a falha apareceu como falha;
+  - torrefações cobertas e importadores com lacuna;
+  - conferência: 1 sem pendência, 2 para revisar, 1 sem resposta;
+  - registro em lote; decisões de revisão com motivo; nada do resultado gravado.
+- **Rodada:** lacuna por segmento, conferência e registro pela pesquisa assistida.
+- **Perfis:** contagens, incertezas e formulário sem pré-preenchimento; a pessoa entra a validar.
+- **Erros:** o teste exige os dois bloqueios provocados, o diretório fora do ar na prévia (503 `source_unavailable`) e a decisão sem motivo (422 `invalid_field`). Qualquer outro erro HTTP, de script ou de CSP reprova.
+- **CSP:** o estilo é aplicado pelo CSSOM e a política continua `style-src 'self'`. Favicon `public/favicon.svg`.
+
+**Reais:** ver o resumo no topo.
+
+## 7. Comparação reproduzível
 
 - Roteiro: `scripts/comparar-gratuito-brave.mjs`.
 - Regras: `scripts/lib/comparacao.mjs`, que reutiliza `src/site-verification.js`.
 - Exemplo de pares, sem empresas: `scripts/comparacao/pares.exemplo.json`.
-- O roteiro não chama a Brave. Lê por arquivo externo os resultados já obtidos e a revisão manual.
+- O roteiro não chama a Brave. Recebe por arquivo externo os resultados já obtidos e a revisão manual.
 - A pasta de saída fica fora do Git.
+- O roteiro ainda usa o indício simples de país (domínio ou menção). Isso basta para a análise agregada, mas não serve para cadastro.
 
-## 7. Limitações restantes
+## 8. Limitações
 
-- **Armazenamento.** O direito de armazenamento do plano da Brave não está confirmado, e a persistência de dados da resposta continua bloqueada.
 - **Conferência por regra fixa:**
-  - site montado só por JavaScript, ou sem aviso legal, cai em revisão;
+  - site só em JavaScript ou sem aviso legal cai em revisão;
   - a razão social depende da forma jurídica escrita na página;
-  - o país depende do domínio ou do nome do país no texto.
-- **Pertinência.** É calculada pela atividade que a fonte gratuita informa: código, etiqueta ou nome. Candidata do mapa sem etiqueta específica não conta para segmentos com mais de um tipo de atividade.
-- **Unidade compradora.** Quando a empresa tem várias unidades, a relação fica no nível da empresa e a unidade é definida na qualificação.
-- **Produção.** Usar fora da prévia local exige autorizar o segredo e a publicação, decidir o orçamento por máquina e resolver o armazenamento.
+  - o endereço precisa vir logo depois da razão social, até o fim da frase. Abreviações com ponto, como "Str.", cortam o trecho e mandam a candidata para revisão.
+- **Pertinência:** depende da atividade informada pela fonte gratuita.
+- **Unidade compradora:** é definida na qualificação.
+- **Pendências externas:** as do resumo.
