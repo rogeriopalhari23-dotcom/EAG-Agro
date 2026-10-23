@@ -28,7 +28,7 @@ const { api, DB } = ctx;
 Object.assign(ctx.env, { SENDER_NAME: "EAG Agro - Brasil (prévia)", EAG_POSTAL_ADDRESS: "Rua Fictícia, 000 — Indiara/GO", EAG_POSTAL_ADDRESS_CONFIRMED: "Rua Fictícia, 000 — Indiara/GO", UNSUB_TOKEN_KEY: Buffer.alloc(32, 7).toString("base64") });
 ctx.env.PUBLIC_BASE_URL = "https://previa-local.invalid";
 ctx.env.PREVIEW_BUILD = PREVIEW_BUILD;
-const types = { html: "text/html", js: "text/javascript", mjs: "text/javascript", css: "text/css", woff2: "font/woff2", json: "application/json", png: "image/png", txt: "text/plain" };
+const types = { html: "text/html", js: "text/javascript", mjs: "text/javascript", css: "text/css", woff2: "font/woff2", json: "application/json", png: "image/png", svg: "image/svg+xml", txt: "text/plain" };
 ctx.env.ASSETS = {
   async fetch(request) {
     let path = decodeURIComponent(new URL(request.url).pathname);
@@ -171,13 +171,34 @@ const fakeBrave = (u) => {
   const r = (title, url, description) => ({ title, url, description });
   const results = /site:linkedin\.com\/in/.test(q)
     ? [r(`Pessoa Fictícia A – Compras – ${name} | LinkedIn`, "https://www.linkedin.com/in/pessoa-ficticia-a", "Perfil fictício da prévia."), r("Pessoa Fictícia B – Supply Chain | LinkedIn", "https://www.linkedin.com/in/pessoa-ficticia-b", `Antes: ${name} (fictício).`), r("Pessoa Fictícia C – Vendas | LinkedIn", "https://www.linkedin.com/in/pessoa-ficticia-c", "Sem relação (fictício).")]
-    : [r("Importadora Exemplo (fictícia) — quem somos", "https://importadora-exemplo.invalid/quem-somos", "Resultado fictício da prévia."), r("Fábrica Exemplo (fictícia)", "https://fabrica-exemplo.invalid/", "Resultado fictício da prévia."), r("Diretório de fornecedores (fictício)", "https://www.europages.de/unternehmen/exemplo.html", "Diretório."), r("Notícia do setor (fictícia)", "https://noticias-exemplo.invalid/news/1", "Notícia fictícia.")];
+    : (FAKE_RESULTS[u.searchParams.get("country")] ?? FAKE_RESULTS.DE).map(([title, url]) => r(title, url, "Resultado fictício da prévia (não é gravado)."));
   return { query: { more_results_available: false }, web: { results } };
+};
+// Sites fictícios (domínios .invalid) lidos pela conferência automática: um sem pendência, um com o mesmo domínio de
+// empresa já cadastrada (ambíguo), um sem razão social, um fora do ar; diretório e notícia ficam fora da lista.
+const FAKE_RESULTS = {
+  DE: [["Kaffeeimport Prévia (fictícia)", "https://kaffeeimport-previa.invalid/produkte?ref=busca"], ["Grupo Prévia (fictício)", "https://grupo-previa.invalid/"], ["Sem razão social (fictícia)", "https://sem-razao-previa.invalid/"], ["Fora do ar (fictícia)", "https://fora-previa.invalid/"], ["Diretório (fictício)", "https://www.europages.de/unternehmen/exemplo.html"], ["Notícia (fictícia)", "https://noticias-previa.invalid/news/1"]],
+  BR: [["Esmagadora Prévia (fictícia)", "https://esmagadora-previa.invalid/x"], ["Classificados (fictício)", "https://www.mfrural.com.br/x"]],
+};
+const shell = (body, legal) => `<html><body><nav><a href="/impressum">Impressum</a></nav><main>${body}</main><p>${"Texto institucional fictício da prévia. ".repeat(10)}</p>${legal ? "" : ""}</body></html>`;
+const FAKE_SITES = {
+  "https://kaffeeimport-previa.invalid/impressum": shell("Kaffeeimport Prévia GmbH · Hafenstraße 1, 20457 Hamburg, Deutschland. Registergericht Hamburg HRB 90001. USt-IdNr.: DE100000001 (fictícios)."),
+  "https://kaffeeimport-previa.invalid/": shell("Kaffeeimport Prévia (fictícia), Hamburg, Deutschland: Rohkaffee-Großhandel; wir importieren Rohkaffee aus Brasilien für Röstereien."),
+  "https://grupo-previa.invalid/": shell("Grupo Prévia Kaffeehandel GmbH (fictícia) · Bremen, Deutschland. Großhandel mit Rohkaffee."),
+  "https://sem-razao-previa.invalid/": shell("Sem razão social (fictícia) · München, Deutschland. Großhandel mit Rohkaffee."),
+  "https://esmagadora-previa.invalid/": shell("Esmagadora Prévia Ltda · CNPJ 11.222.333/0001-81 · Rio Verde, Goiás, Brasil (fictícia). Esmagadora de soja em grão."),
 };
 if (!REAL) {
   ctx.env.BRAVE_SEARCH_API_KEY = "simulada-previa";
   const prev = globalThis.fetch;
-  globalThis.fetch = (u, init) => (BRAVE_API.test(String(u)) ? Promise.resolve(Response.json(fakeBrave(new URL(String(u))))) : prev(u, init));
+  globalThis.fetch = (u, init) => {
+    const url = String(u);
+    if (BRAVE_API.test(url)) return Promise.resolve(Response.json(fakeBrave(new URL(url))));
+    const site = Object.keys(FAKE_SITES).sort((a, b) => b.length - a.length).find((k) => url.startsWith(k));
+    if (site) return Promise.resolve(new Response(FAKE_SITES[site], { status: 200, headers: { "content-type": "text/html" } }));
+    if (/\.invalid\//.test(url)) return Promise.reject(new TypeError("site fictício fora do ar"));
+    return prev(u, init);
+  };
 } else {
   const { existsSync, readFileSync: readSync, writeFileSync: writeSync } = await import("node:fs");
   const vars = new URL("../.dev.vars.local", import.meta.url);

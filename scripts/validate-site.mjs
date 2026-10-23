@@ -7,6 +7,7 @@ assert.deepEqual((await readdir(resolve(root, "dist"))).sort(), [
   "_headers",
   "app.css",
   "app.js",
+  "favicon.svg",
   "fonts",
   "index.html",
   "mapa",

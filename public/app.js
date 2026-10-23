@@ -42,6 +42,12 @@ function el(tag, attrs = {}, ...children) {
     if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
     else if (k === "class") n.className = v;
     else if (k === "text") n.textContent = v;
+    // Estilo pelo CSSOM, nunca pelo atributo: a CSP (style-src 'self') recusa atributo style inline.
+    else if (k === "style" && typeof v === "string")
+      for (const decl of v.split(";")) {
+        const i = decl.indexOf(":");
+        if (i > 0) n.style.setProperty(decl.slice(0, i).trim(), decl.slice(i + 1).trim());
+      }
     else if (v !== undefined && v !== null) n.setAttribute(k, v);
   }
   for (const c of children.flat())
@@ -3836,18 +3842,21 @@ function publicProfilesBlock(companyId, done) {
   const prod = acceptProduct();
   const out = el("div");
   const suggestion = (p, consultedAt) => {
-    const n = input("Nome conferido no perfil", "name", "text", p.person ?? "");
-    const t = input("Cargo conferido no perfil", "title", "text", p.headline ?? "");
+    // Nada do resultado da busca é pré-preenchido nem gravado: endereço, nome e cargo vêm do perfil aberto pela pessoa.
+    const u = input("Endereço do perfil aberto (linkedin.com/in/…)", "sourceUrl", "url", "");
+    const n = input("Nome como aparece no perfil", "name", "text", "");
+    const t2 = input("Cargo como aparece no perfil", "title", "text", "");
     const ok = el("input", { type: "checkbox" });
-    return details("Usar como sugestão (entra como contato a validar)", el(
+    return details("Registrar a partir do perfil aberto (entra como contato a validar)", el(
       "div",
       {},
-      n.node, t.node,
-      el("label", {}, ok, " Abri o perfil público e conferi nome e cargo"),
+      text("small", "Abra o perfil, copie o endereço, o nome e o cargo. Isso não confirma vínculo atual nem poder de compra."),
+      u.node, n.node, t2.node,
+      el("label", {}, ok, " Copiei estes dados do perfil público aberto"),
       button("Registrar pessoa a validar", async () => {
         await api(`/api/companies/${companyId}/people`, "POST", {
-          name: n.control.value, title: t.control.value, sourceKind: "linkedin_manual", sourceUrl: p.url, origin: "web_search", verifiedOnOriginalPage: ok.checked,
-          relevance: `Busca de perfis públicos (${consultedAt.slice(0, 10)}): ${PROFILE_MATCH[p.match][0]}. Vínculo atual e autoridade de compra não confirmados.`.slice(0, 300),
+          name: n.control.value, title: t2.control.value, sourceKind: "linkedin_manual", sourceUrl: u.control.value, origin: "web_search", verifiedOnOriginalPage: ok.checked,
+          relevance: `Perfil localizado por busca web em ${consultedAt.slice(0, 10)} (${PROFILE_MATCH[p.match][0]}); dados copiados do perfil aberto. Vínculo atual e autoridade de compra não confirmados.`.slice(0, 300),
         });
         notice("Pessoa registrada como contato a validar. Vínculo atual e poder de compra continuam a confirmar.");
         await done();
@@ -3957,114 +3966,97 @@ function candidateRow(c, chosen) {
   );
 }
 
-// Busca web complementar (Brave): só com lacuna das fontes gratuitas; resultado fica só na tela (não é gravado).
-// Para registrar, a pessoa abre a página original e informa o que conferiu; a candidata entra "a validar".
+// Busca web complementar (Brave): por segmento sem cobertura das fontes gratuitas; o Compass confere o site da própria
+// empresa e registra em lote as sem pendência; só as ambiguidades pedem decisão. Nada do resultado da busca é gravado.
 const budgetLine = (b) => `Orçamento da busca web em ${b.month}: ${b.used} de ${b.cap} consultas usadas (US$ ${b.costPerQueryUsd.toFixed(3)} cada, dentro do crédito mensal)${b.configured ? "" : " · chave não configurada neste ambiente"}.`;
-const firstPart = (t) => String(t ?? "").split(/\s+[|–—-]\s+|:\s/)[0].trim().slice(0, 120);
-function webResultRow(it, register) {
-  const checked = el("input", { type: "checkbox" });
-  const name = input("Nome conferido na página", "name", "text", it.known ? it.known.name : firstPart(it.title));
-  const page = input("Página original conferida (URL)", "sourceUrl", "url", it.url);
-  const act = input("Atividade conferida na página (o que a empresa faz)", "activityText", "text", "", !it.known);
-  const distinct = el("input", { type: "checkbox" });
+const WEB_STATUS = { ready: ["sem pendência", "tag ok"], review: ["revisar", "tag warn"], unreachable: ["site sem resposta", "tag warn"] };
+const OUTCOME = { registered: "registrada", linked: "relacionada a empresa já cadastrada", review: "pendente de revisão", unreachable: "site sem resposta", rejected: "recusada", duplicate: "já estava na rodada" };
+// Um site conferido pelo Compass: o que a página original mostra (com a página de cada dado) e o motivo de revisão.
+function webItem(it, { register, allowLink }) {
+  const v = it.verification;
+  const lines = [
+    v.legalName ? `Razão social: ${v.legalName.name} (${v.legalName.url})` : "Razão social: não encontrada no site",
+    v.ids?.length ? `Identificadores: ${v.ids.map((x) => `${x.type} ${x.id}`).join(", ")}` : "Identificadores: nenhum publicado",
+    `País: ${v.country === true ? "confirmado no site" : v.country === false ? "não confirmado" : "—"}`,
+    v.activity ? `Atividade (${v.activity.url}): “${v.activity.quote}”` : "Atividade do segmento: não reconhecida",
+    v.purchase || v.import ? `Declaração própria (sinal, não prova): “${(v.import ?? v.purchase).quote}”` : null,
+    v.brazil ? "Menciona o Brasil (não comprova importação)" : null,
+  ].filter(Boolean);
+  const note = input("Motivo da decisão (obrigatório na revisão)", "note", "text", "", false);
+  const legal = input("Razão social conferida no aviso legal", "legalName", "text", "", false);
+  const choices = [["new", "É outra empresa (cadastrar nova)"], ...(allowLink ? (v.identity?.candidates ?? []).map((c) => [`link:${c.companyId}`, `É esta empresa: ${c.name} (${c.country}${c.registration ? `, ${c.registration}` : ""})`]) : [])];
+  const decision = select("Decisão", "decision", choices, choices[0][0]);
   return el(
     "div",
-    { class: "row" },
+    { class: "row web-item" },
     el(
       "div",
       {},
-      text("strong", it.title),
-      text("span", it.stage, "tag warn"),
-      it.known ? text("span", `já cadastrada: ${it.known.name}`, "tag") : null,
-      it.alreadyCandidate ? text("span", "já está entre as candidatas desta busca", "tag") : null,
-      text("small", `${it.host} · ${it.description}`),
-      el("small", {}, el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer" }, "Abrir página original"), " — confira nome, país, atividade e evidências antes de registrar. Título e descrição da busca não provam compra, importação do Brasil nem aceitação de GMO."),
-      writable()
-        ? details(it.known ? "Relacionar a empresa já cadastrada a esta commodity" : "Registrar como candidata a validar", el(
-            "div",
-            {},
-            it.known ? null : name.node, page.node, it.known ? null : act.node,
-            el("label", {}, checked, " Abri a página original e conferi os dados"),
-            it.known ? null : el("label", {}, distinct, " Se houver empresa de nome parecido: confirmo que é outra (sem fusão automática)"),
-            button(it.known ? "Relacionar" : "Registrar candidata", async () => {
-              await register({ companyId: it.known?.companyId, name: name.control.value, website: it.origin, sourceUrl: page.control.value, activityText: act.control.value || undefined, verifiedOnOriginalPage: checked.checked, confirmDistinct: distinct.checked });
-            }, true),
-          ))
+      text("strong", v.legalName?.name ?? it.host),
+      text("span", WEB_STATUS[v.status][0], WEB_STATUS[v.status][1]),
+      text("small", `${it.origin} · lido pelo Compass: ${v.pages?.map((p) => p.url).join(", ") || "—"}`),
+      ...lines.map((l) => text("small", l)),
+      v.reasons?.length ? text("small", `Pendências: ${v.reasons.join("; ")}.`) : null,
+      details("Dado da busca (só orienta; não é gravado)", text("small", `${it.fromSearch.title} — ${it.fromSearch.description}`)),
+      writable() && v.status === "review"
+        ? details("Decidir esta pendência", el("div", {}, decision.node, v.legalName ? null : legal.node, note.node, button("Registrar com esta decisão", async () => {
+            const d = decision.control.value;
+            await register([{ origin: it.origin, review: { decision: d.startsWith("link:") ? "link" : "new", companyId: d.startsWith("link:") ? d.slice(5) : undefined, legalName: legal.control.value || undefined, note: note.control.value } }]);
+          }, true)))
         : null,
     ),
   );
 }
-function webResults(r, register) {
+function webResults(r, { register, allowLink }) {
+  const ready = r.items.filter((it) => it.verification.status === "ready");
   return el(
     "div",
-    {},
-    text("small", `Consulta: “${r.query.q}” (idioma ${r.query.lang}${r.query.notes?.length ? `; ${r.query.notes.join("; ")}` : ""}) · motivo: ${r.gap} · ${r.total} resultado(s): ${r.items.length} site(s) para conferir; fora (diretórios, redes, notícias, referências): ${Object.entries(r.noise).map(([k, v]) => `${k} ${v}`).join(", ") || "nenhum"}.`),
+    { class: "web-results" },
+    text("small", `Consulta: “${r.query.q}” (idioma ${r.query.lang}${r.query.notes?.length ? `; ${r.query.notes.join("; ")}` : ""}) · motivo: ${r.gap} · ${r.total} resultado(s); fora (diretórios, redes, notícias, referências): ${Object.entries(r.noise).map(([k, v]) => `${k} ${v}`).join(", ") || "nenhum"}.`),
+    text("small", `Conferência automática dos sites: ${r.counts.ready} sem pendência · ${r.counts.review} para revisar · ${r.counts.unreachable} sem resposta${r.notVerified ? ` · ${r.notVerified} não conferido(s) nesta consulta` : ""}.`),
     text("small", r.notice),
     text("small", budgetLine(r.budget)),
-    ...r.items.map((it) => webResultRow(it, register)),
+    writable() && ready.length ? button(`Registrar as ${ready.length} sem pendência (empresa encontrada; compra, importação e GMO não verificados)`, () => register(ready.map((it) => ({ origin: it.origin }))), true) : null,
+    ...r.items.map((it) => webItem(it, { register, allowLink })),
+  );
+}
+function segmentRows(st, run) {
+  return st.segments.map((g) =>
+    el(
+      "div",
+      { class: "toolbar" },
+      text("small", `${g.label}: ${g.allowed ? `lacuna — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas deste segmento no mês)${g.evidence ? ` · ${g.evidence.withOwnSignal} com sinal próprio de compra/importação (${g.evidence.note})` : ""}`),
+      g.allowed && st.budget.configured ? button(`Buscar na web: “${g.query.q}”`, () => run(g)) : null,
+    ),
+  );
+}
+function registerNotice(out) {
+  const c = out.counts;
+  notice(`Registro: ${c.registered} registrada(s), ${c.linked} relacionada(s) a cadastro existente, ${c.review} pendente(s) de revisão, ${c.unreachable} sem resposta${c.rejected ? `, ${c.rejected} recusada(s)` : ""}. ${out.stage}.${out.results.some((x) => x.unitNote) ? " Unidade compradora a definir na qualificação." : ""}`, c.review > 0 && !c.registered && !c.linked);
+}
+function webBlock(st, base, allowLink) {
+  const out = el("div");
+  const run = async (g) => {
+    const r = await api(`${base}/web-search`, "POST", { segment: g.key });
+    const register = async (items) => {
+      const res = await api(`${base}/web-search/register`, "POST", { segment: g.key, items });
+      registerNotice(res);
+      out.append(el("div", { class: "web-register" }, text("small", `Resultado do registro: ${res.results.map((z) => `${z.origin} — ${OUTCOME[z.outcome]}${z.reasons ? ` (${z.reasons.join("; ")})` : ""}`).join(" · ")}`)));
+    };
+    out.replaceChildren(webResults(r, { register, allowLink }));
+  };
+  return details(
+    "Busca web complementar (Brave) — só para segmentos sem cobertura das fontes gratuitas",
+    el("div", {}, text("small", st.notice), text("small", budgetLine(st.budget)), ...segmentRows(st, run), out),
   );
 }
 async function webSearchBlock(x) {
   if (x.status !== "open" || !writable()) return null;
-  const st = await api(`/api/foreign-searches/${x.id}/web-search`);
-  const out = el("div");
-  const roleLabel = { processor: "consumidoras/processadoras", trader: "traders/importadores" };
-  const register = async (body) => {
-    const r = await api(`/api/foreign-searches/${x.id}/web-search/register`, "POST", { ...body, role: out.dataset.role });
-    notice(`${r.reused ? "Empresa já cadastrada relacionada a esta commodity" : "Candidata registrada"}: ${r.stage}.`);
-  };
-  return details(
-    "Busca web complementar (Brave) — só quando as fontes gratuitas deixam lacuna",
-    el(
-      "div",
-      {},
-      text("small", st.notice),
-      text("small", budgetLine(st.budget)),
-      ...Object.entries(st.roles).map(([role, g]) =>
-        el(
-          "div",
-          { class: "toolbar" },
-          text("small", `${roleLabel[role]}: ${g.allowed ? `liberada — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas desta busca no mês)`),
-          g.allowed && g.query && st.budget.configured
-            ? button(`Buscar ${roleLabel[role]} na web: “${g.query.q}”`, async () => {
-                const r = await api(`/api/foreign-searches/${x.id}/web-search`, "POST", { role });
-                out.dataset.role = role;
-                out.replaceChildren(webResults(r, register));
-              })
-            : null,
-        ),
-      ),
-      out,
-    ),
-  );
+  return webBlock(await api(`/api/foreign-searches/${x.id}/web-search`), `/api/foreign-searches/${x.id}`, true);
 }
-// Rodada: mesma regra; o registro vai pela pesquisa assistida, com a página original como fonte.
+// Rodada: mesma regra por segmento da configuração; o registro entra pela pesquisa assistida da rodada.
 async function roundWebBlock(id, base) {
-  const st = await api(`${base}/web-search`);
-  const out = el("div");
-  const register = async (b) => {
-    if (b.companyId) return notice("Empresa já cadastrada: a rodada a encontra pelo CNPJ na conciliação; registre a candidata só se for outra unidade.", true);
-    await api(`${base}/candidates`, "POST", { intake: "assisted", candidate: { name: b.name, sourceUrl: b.sourceUrl, origin: "web_search", verifiedOnOriginalPage: b.verifiedOnOriginalPage, evidence: b.activityText ? { kind: "operation", strength: "own_source", quote: b.activityText } : undefined } });
-    notice("Candidata registrada pela pesquisa assistida (a validar).");
-  };
-  const g = st.gap;
-  return details(
-    "Busca web complementar (Brave) — só quando as fontes gratuitas deixam lacuna",
-    el(
-      "div",
-      {},
-      text("small", st.notice),
-      text("small", budgetLine(st.budget)),
-      text("small", `${g.allowed ? `Liberada — ${g.basis}` : g.reason} (${st.usedThisMonth}/${st.limit} consultas desta rodada no mês)`),
-      g.allowed && st.query && st.budget.configured
-        ? button(`Buscar na web: “${st.query.q}”`, async () => {
-            const r = await api(`${base}/web-search`, "POST", {});
-            out.replaceChildren(webResults(r, register));
-          })
-        : null,
-      out,
-    ),
-  );
+  return webBlock(await api(`${base}/web-search`), base, false);
 }
 
 async function discoveryPanel(x) {
@@ -4097,8 +4089,24 @@ async function discoveryPanel(x) {
   const runBtn = (label, body) =>
     button(label, async () => {
       if (body.source === "osm") body = { ...body, overpass: await overpassInBrowser() };
-      const r = await api(`/api/foreign-searches/${x.id}/discover`, "POST", body);
-      notice(`${r.found} empresa(s) encontrada(s)${r.truncated ? ` (lidas ${r.found} de ${r.totalInSource} na fonte)` : ""}. Nada entrou no cadastro: aceite ou descarte cada uma.`);
+      let r;
+      try {
+        r = await api(`/api/foreign-searches/${x.id}/discover`, "POST", body);
+      } catch (e) {
+        // A falha fica registrada como fonte tentada: a tela recarrega para mostrar o estado atual (e a lacuna).
+        await showForeignSearch(x.id);
+        throw e;
+      }
+      // Validação determinística dos perfis do diretório (já autorizada): segue sozinha em lotes, sem clique por empresa.
+      let validated = 0, failed = 0;
+      for (let k = 0; k < 10 && (r.discovery?.counts?.awaitingValidation ?? 0) > 0; k++) {
+        const v = await api(`/api/foreign-searches/${x.id}/discovery/validate`, "POST", { limit: 40 });
+        validated += v.checked - v.failed;
+        failed += v.failed;
+        r.discovery = v.discovery;
+        if (!v.checked || v.failed === v.checked) break;
+      }
+      notice(`${r.found} empresa(s) encontrada(s)${r.truncated ? ` (lidas ${r.found} de ${r.totalInSource} na fonte)` : ""}${validated || failed ? `; ${validated} perfil(is) validado(s) automaticamente${failed ? `, ${failed} com falha de rede (tente de novo)` : ""}` : ""}. Nada entrou no cadastro: aceite ou descarte cada uma.`, failed > 0);
       await showForeignSearch(x.id);
     }, true);
   const avail = d.sources.filter((s) => s.available);
