@@ -40,7 +40,7 @@ Problemas encontrados e corrigidos:
 
 - **Descoberta:** ganho real e barato. Fontes locais por idioma e país encontram importadores e indústrias que o mapa não classifica, e também associações setoriais, que servem como fonte de listas.
 - **Pessoas:** ajuda em empresas médias e grandes quando já se sabe o nome exato. Não substitui a confirmação. Para empresas pequenas, o caminho continua sendo o site, o canal geral e a ficha de identificação do responsável.
-- **Não comparado nesta amostra:** o motor gratuito atual (mapa, registros oficiais, sites). A medida de ganho líquido exige rodar os mesmos pares nele.
+- **Comparação com o motor gratuito:** feita em 23/10 nos mesmos pares, com os sites abertos. Está em `COMPARACAO-GRATUITO-BRAVE.md`. A avaliação por título e domínio acima superestimava os compradores: das 21 candidatas compatíveis, 8 declaram compra e nenhuma tem importação do Brasil comprovada.
 
 ## Próximo passo proposto
 

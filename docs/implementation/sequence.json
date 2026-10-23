@@ -971,13 +971,14 @@
         "src/opportunity-stage.js",
         "docs/implementation/revisao-2026-10-22/FERRAMENTAS-PAGAS.md",
         "docs/implementation/revisao-2026-10-22/AMOSTRA-BRAVE.md",
-        "src/adapters/brave.js"
+        "src/adapters/brave.js",
+        "docs/implementation/revisao-2026-10-22/COMPARACAO-GRATUITO-BRAVE.md"
       ],
-      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios. Em 22/10: patch aplicado e conferido (25eb184); maturidade da oportunidade (c059edd); decisores por idioma, commodity, produto e LinkedIn preservado (fba0436); suíte 610 + 2 + 37; Edge 14/14 em prévia fictícia. Amostra Brave (22/10, 28 consultas, dentro do crédito): descoberta no idioma do país com cerca de metade de compradores plausíveis; pessoas só pelo nome exato da empresa, em médias/grandes.",
+      "acceptance": "Pesquisa assistida pertinente ao país; identidade não confirma autoridade; confirmação vigente e por produto; menos leituras repetidas sem alterar destinos; requisitos dos anexos mapeados e evolução preservando os bloqueios. Em 22/10: patch aplicado e conferido (25eb184); maturidade da oportunidade (c059edd); decisores por idioma, commodity, produto e LinkedIn preservado (fba0436); suíte 610 + 2 + 37; Edge 14/14 em prévia fictícia. Amostra Brave (22/10, 28 consultas, dentro do crédito): descoberta no idioma do país com cerca de metade de compradores plausíveis; pessoas só pelo nome exato da empresa, em médias/grandes. Comparação com o motor gratuito (23/10, sites abertos, sem consulta paga nova): Brave acrescentou candidatas na Itália (importadores de café verde) e no Chile (único método com candidatas verificadas); em Goiás o SIPEAGRO já continha as 3 cooperativas da Brave; importação do Brasil comprovada em nenhum dos dois.",
       "validation": "tests/revisao-decisores.test.mjs; tests/cobertura-leituras.test.mjs; tests/maturidade-oportunidade.test.mjs; tests/pesquisa-decisores-idiomas.test.mjs; tests/pessoas-produto-linkedin.test.mjs; suíte completa",
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Integração da Brave ao Worker: confirmar direito de guardar URL/título como fonte e autorizar o segredo e a publicação. Limite de volume extraordinário não decidido.",
-      "next": "Integrar a Brave como fonte complementar da descoberta (orçamento mensal, estados distintos, candidatas a validar) e a busca de perfis públicos pelo nome exato na tela de pessoas; rodar os mesmos 5 pares no motor gratuito para medir o ganho líquido."
+      "next": "Integrar a Brave como fonte complementar da descoberta no exterior (traders/importadores no idioma do país; orçamento mensal, estados distintos, candidatas a validar), sem uso no Brasil onde houver registro oficial aplicável; busca de perfis públicos pelo nome exato na tela de pessoas."
     }
   ]
 }

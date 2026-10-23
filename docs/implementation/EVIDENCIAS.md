@@ -3948,3 +3948,16 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - pessoas pela pesquisa por domínio: falso positivo; pelo nome exato da empresa, 3 + 2 perfis pertinentes em médias/grandes e nenhum na pequena.
 - Correções no adaptador e no roteiro, com regressões em `tests/brave-adapter.test.mjs`.
 - Nada cadastrado no Compass; nenhum contato; produção intocada.
+
+## 2026-10-23 — Motor gratuito × amostra da Brave nos mesmos cinco pares
+
+- Execução local com fontes reais e sem consulta paga nova:
+  - Kaffeeverband;
+  - OpenStreetMap, com uma falha 504 em Goiás refeita;
+  - SIPEAGRO aberto do MAPA para Goiás.
+- 157 sites abertos nos dois métodos, avaliados pelas mesmas regras fixas. Revisei os trechos de todas as candidatas da Brave e das candidatas do gratuito com sinal de compra, importação ou Brasil.
+- Resultados agregados e limitações em `revisao-2026-10-22/COMPARACAO-GRATUITO-BRAVE.md`. A lista nominal e os brutos ficam fora do Git, em `%LOCALAPPDATA%\eag-compass-comparacao\`.
+- Candidatas compatíveis: 360 no gratuito e 21 na Brave, sendo 17 exclusivas da Brave (Itália 4, Chile 4, Alemanha 6, Espanha 3, Goiás 0).
+- Compra declarada: 25 no gratuito e 8 na Brave. Importação do Brasil comprovada: 0 nos dois.
+- Perfis de pessoas: 6 títulos citam a empresa; 5 são da empresa certa; 1 vínculo e cargo confirmado pelo Impressum; nenhum cargo de compras confirmado por fonte independente.
+- Nenhuma mudança de código; nada cadastrado; nenhum contato; produção intocada.
