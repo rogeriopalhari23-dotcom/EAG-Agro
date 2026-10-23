@@ -3980,3 +3980,32 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - Comparação refeita pelo roteiro, com as fontes gratuitas reais e sem consulta nova à Brave.
 - Persistência de resultados bloqueada: a Brave condiciona o armazenamento a plano com direito de armazenamento, ainda não confirmado na conta.
 - Nenhuma publicação, mudança de produção, exploração contínua ou mensagem.
+
+## 2026-10-23 — Revisão final da integração local da Brave
+
+- Detalhe em `revisao-2026-10-22/INTEGRACAO-BRAVE.md`.
+- **Lacuna por segmento** comercial (`src/commodity-vocab.js`), com pertinência das candidatas, fontes e validação pendentes e consulta repetida. Teste: 12 torrefações gratuitas e importadores de café verde ainda descobertos.
+- **Identidade determinística:**
+  - mesmo identificador oficial no país = mesma empresa;
+  - HR só com a mesma razão social;
+  - domínio igual sem corroboração, de outro país ou de várias empresas vai para revisão;
+  - cadastro existente nunca é alterado.
+- **Dados gravados:**
+  - da Brave, só o domínio;
+  - o Compass lê o site (página inicial e páginas internas) e grava razão social, identificador, atividade e declarações próprias, com página e data;
+  - condições pendentes e evidências pendentes;
+  - sugestão de pessoa sem pré-preenchimento.
+- **Automação:**
+  - validação do diretório e conferência dos sites automáticas;
+  - registro em lote das candidatas sem pendência;
+  - revisão humana só nas ambiguidades, com motivo obrigatório.
+- **Interface:**
+  - CSP corrigida pelo CSSOM, mantendo `style-src 'self'`;
+  - favicon SVG;
+  - a busca recarrega depois de falha de fonte.
+- **Testes simulados:** `tests/web-discovery.test.mjs` (7) e `tests/comparacao.test.mjs` (2). Suíte: 624 + 2 + 37, 0 falhas.
+- **Edge**, na prévia de demonstração com dados fictícios: 33 de 33.
+  - Coberto: Radar Internacional (lista mensal, Alemanha × café, fontes, lacuna, conferência, conciliação e registro), rodada e perfis.
+  - Só ocorreram os dois bloqueios provocados (503 do diretório e 422 da decisão sem motivo).
+  - Nenhum outro erro HTTP, de script ou de CSP.
+- Nenhuma consulta paga nova; nenhuma publicação, mudança de produção, exploração contínua ou contato.
