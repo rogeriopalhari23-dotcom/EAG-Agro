@@ -19,7 +19,7 @@ import { exploreTick } from "../src/prospect/explore.js";
 import { simulatedWorld, nearestMunicipality } from "./helpers/simulated-world.mjs";
 import { sources as tradeSources, keepCountries, tradeParams, driver, AGRI, rec, MDIC_ROWS } from "./helpers/trade.mjs";
 import { createPublicSiteFetch } from "../scripts/lib/public-site-fetch.mjs";
-import { openBraveLedger } from "../scripts/lib/brave-ledger.mjs";
+import { openBraveLedger, ledgerBudget } from "../scripts/lib/brave-ledger.mjs";
 import { monthlyCap } from "../src/web-discovery.js";
 
 const PORT = Number(process.env.PREVIEW_PORT || 8790);
@@ -223,9 +223,13 @@ if (!REAL) {
     console.log(`Busca web: chave presente; consumo já registrado no mês: ${initial.used}. Executor exclusivo do diário.`);
     process.once('exit', ledger.close);
     for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { ledger.close(); process.exit(0); });
+    // O diário é a fonte autoritativa: total do mês e limites por contexto são reservados nele antes da chamada
+    // (src/web-discovery.js → env.WEB_BUDGET). A chamada à Brave sem reserva prévia é recusada.
+    const lb = ledgerBudget(ledger);
+    ctx.env.WEB_BUDGET = lb.budget;
     const prev = globalThis.fetch;
     globalThis.fetch = (u, init) => {
-      if (BRAVE_API.test(String(u))) syncUsed(ledger.reserve()); // grava antes de enviar; erro bloqueia a chamada
+      if (BRAVE_API.test(String(u))) lb.takeReservation();
       return prev(u, init);
     };
   } else console.log('Busca web: sem chave; nenhuma consulta paga habilitada.');

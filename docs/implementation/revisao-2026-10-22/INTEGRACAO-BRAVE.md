@@ -36,6 +36,72 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
 - **Direito de armazenamento do plano da Brave, inclusive do domínio.** O domínio obtido pela Brave **é gravado** como site da empresa (`companies.website`) quando uma candidata é registrada, depois de o Compass ler o próprio site. Os demais campos gravados vêm desse site. Título, descrição, link profundo e posição do resultado não são gravados. Se o plano não permitir guardar nem o domínio, é preciso desligar o registro a partir da busca web, que fica num único ponto (`persistForeign` e `roundWebRegister` em `src/web-discovery.js`). Confirmar no painel da conta ou com o suporte (searchapi-support@brave.com).
 - **Uso fora da prévia local:** autorizar o segredo e a publicação, e decidir o orçamento por máquina.
 
+## Estado em 24/10 (cobertura das Rodadas e limites persistentes)
+
+**Implementado e testado localmente** (ramo `revisao-independente-8d6b889`, sem publicação):
+
+- **Cobertura das Rodadas** (`src/rodada/coverage.js`): parte dos estabelecimentos consolidados na última execução e das decisões vigentes, não da contagem de candidatas.
+  - Um estabelecimento só conta para o segmento quando, ao mesmo tempo:
+    - pertence ao segmento;
+    - não foi descartado;
+    - não está fora da área;
+    - não é trader nem revenda;
+    - não está em conflito;
+    - tem validação cadastral concluída;
+    - tem atividade com evidência de origem;
+    - tem site próprio válido para conferência. Página de mapa, registro ou diretório não conta como site.
+  - Cada motivo de não contar aparece com o número de estabelecimentos e o próximo passo.
+  - Cada empresa conta uma vez. Unidades da mesma raiz cadastral ficam separadas, mas somam uma empresa. Domínio compartilhado e nome parecido não juntam nada.
+  - Candidatas novas, ainda não consolidadas, pedem a execução da rodada (`execution_first`, gratuita) e não inflam a cobertura. Depois da execução, as incompletas não bloqueiam: a lacuna fica liberada, com o motivo.
+  - Compra comprovada aparece à parte. A autorização para contato não é avaliada pela cobertura.
+- **Limites persistentes por contexto.**
+  - As chaves passam a ser estáveis, pelo conteúdo e não pelo identificador do registro:
+    - busca: país + produto + segmento;
+    - rodada: país + commodity + produto + origem + raio + segmento;
+    - empresa: país + identificador ou razão social normalizada.
+  - Recriar a busca ou a rodada, por exemplo depois de reiniciar a prévia com o banco em memória, não zera o limite.
+  - Na prévia real, o diário (`scripts/lib/brave-ledger.mjs`) é a fonte autoritativa (`env.WEB_BUDGET`):
+    - total do mês e contexto são reservados juntos, sob o mesmo bloqueio e na mesma gravação atômica, antes da chamada;
+    - chamada à Brave sem reserva é recusada;
+    - reserva feita não é devolvida depois de falha, porque não se sabe se a chamada chegou ao provedor;
+    - diário ausente ou corrompido gera um bloqueio 503 explícito, nada é consultado e nada é zerado.
+  - O formato existente continua igual na raiz (`{"2026-10":30}`). Os contextos ficam em `_contextos`.
+  - O teto de 900 consultas por mês e os limites por segmento (2) e por empresa (3) não mudaram.
+  - Sem diário (testes e demonstração), o D1 usa as mesmas chaves estáveis.
+- **Alcance:** um diário por máquina. Não coordena outra máquina nem outro diário que usem a mesma chave.
+
+**Testes simulados.** Diários em arquivos temporários; o arquivo real de consumo não foi lido nem alterado.
+- `tests/rodada-cobertura.test.mjs`, 5 testes:
+  - duplicata entre fontes, unidades da mesma empresa e domínio compartilhado;
+  - sem site, site privado, mapa e diretório;
+  - validação pendente e inconclusiva;
+  - descarte, fora da área, outro papel, conflito e atividade sem fonte;
+  - segmentos diferentes;
+  - candidata não consolidada;
+  - rodada executada em banco isolado com Receita simulada e descarte.
+- `tests/brave-limites-contexto.test.mjs`, 6 testes:
+  - reinício, troca de mês e diário corrompido;
+  - formato antigo;
+  - concorrência e segundo executor;
+  - chamada sem reserva;
+  - falha sem devolução;
+  - busca recriada com outro identificador;
+  - lista de mercados intocada por falha ou resultado vazio da busca web.
+- Suíte completa: 652 + 2 + 37, sem falhas.
+- Edge: `ui-smoke`, `ui-rodadas`, `ui-listas`, `ui-web-permissions` e o novo `ui-rodada-cobertura` passaram.
+  - O `ui-rodada-cobertura` confere na tela as empresas pertinentes, os motivos, a lacuna, compra e contato à parte, a candidata aguardando execução e as larguras de 390 e 1.440 px.
+  - Uma falha única do `ui-smoke`, na captura de tela, ocorreu em 23/10. Não se reproduziu em 8 execuções seguintes e a causa não foi identificada.
+- **Defeitos encontrados pela própria verificação na tela, e corrigidos:**
+  - página do mapa contava como site da empresa;
+  - o motivo da lacuna omitia as candidatas pertinentes vindas de outras entradas.
+
+**Verificações reais:** nenhuma nova. Não houve consulta paga.
+
+**Pendências externas:**
+- direito de armazenamento do plano da Brave, inclusive do domínio;
+- orçamento entre máquinas;
+- uso fora da prévia local.
+
 ## 1. Quando a Brave complementa a pesquisa (regra única, por segmento)
 
 **Segmentos por família de produto** (`src/commodity-vocab.js`), nunca por país ou pelos pares testados:

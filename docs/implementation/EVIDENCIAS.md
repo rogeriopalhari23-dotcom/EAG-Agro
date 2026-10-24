@@ -4052,3 +4052,24 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - orçamento entre máquinas;
   - limites por contexto, que não persistem entre reinícios da prévia.
 - Nenhuma consulta paga, publicação, contato ou alteração de produção.
+
+## 2026-10-24 — Cobertura das Rodadas e limites persistentes por contexto
+
+- **Cobertura das Rodadas** (`src/rodada/coverage.js`): estabelecimentos consolidados e decisões vigentes substituem a contagem por `hints.segment`.
+  - Para contar, o estabelecimento precisa de site próprio válido, atividade com evidência de origem e validação cadastral concluída. Descarte, fora da área, trader ou revenda e conflito ficam de fora.
+  - Cada empresa conta uma vez, e unidades da mesma raiz somam uma empresa.
+  - Candidatas não consolidadas pedem a execução da rodada.
+  - Compra comprovada e contato ficam à parte.
+- **Limites persistentes:** chaves estáveis por conteúdo (busca, rodada, segmento, empresa). O diário da prévia real é a fonte autoritativa, com reserva atômica antes da chamada, chamada sem reserva recusada e falha sem devolução. O formato existente continua na raiz e os contextos ficam em `_contextos`. Teto de 900 e limites por contexto sem mudança.
+- **Testes simulados** (diários temporários; o arquivo real de consumo não foi lido nem alterado):
+  - `tests/rodada-cobertura.test.mjs`: 5;
+  - `tests/brave-limites-contexto.test.mjs`: 6;
+  - suíte completa: 652 + 2 + 37, 0 falhas;
+  - Edge: `ui-smoke`, `ui-rodadas`, `ui-listas`, `ui-web-permissions` e o novo `ui-rodada-cobertura`.
+- **Correções durante a verificação:**
+  - página do mapa contava como site da empresa;
+  - o motivo da lacuna omitia as pertinentes vindas de outras entradas;
+  - diário corrompido gerava erro 500 na leitura do estado (agora é bloqueio 503 explícito);
+  - teste com data fixa dependia do relógio real (o registro agora usa o relógio injetado).
+- **`ui-smoke`:** a falha única de 23/10, na captura de tela, não se reproduziu em 8 execuções; causa não identificada.
+- Nenhuma consulta paga, publicação, contato ou alteração de produção.

@@ -28,6 +28,7 @@ import { readSite, verifyPages, hostOf } from "./site-verification.js";
 import { isWebExecutor, requireWebRegistration, webRegistrationStatus } from "./web-permissions.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { addCandidates } from "./rounds.js";
+import { roundCoverage } from "./rodada/coverage.js";
 
 export { VOCAB };
 export const PROVIDER = "brave";
@@ -61,17 +62,51 @@ async function bump(env, provider, day, limit) {
 // contexto. Pedidos simultâneos e retentativas passam pela mesma reserva (cada tentativa consome uma unidade).
 export async function reserve(env, { at, scope, scopeLimit }) {
   const m = month(at);
+  if (env.WEB_BUDGET) {
+    let r;
+    try {
+      r = await env.WEB_BUDGET.reserve({ month: m, scope, scopeLimit, cap: monthlyCap(env) });
+    } catch (e) {
+      // Diário ausente, corrompido, bloqueado ou sem gravação: nada é consultado e nada é zerado.
+      fail(503, "web_budget_unavailable", `Diário de consumo indisponível (${e.code ?? "erro"}): nenhuma consulta foi feita. Confira o arquivo de consumo antes de continuar.`);
+    }
+    if (!r.ok) return { ok: false, reason: r.reason };
+    await env.DB.batch([
+      s(env, "INSERT INTO provider_budget(provider,day,used) VALUES (?,?,?) ON CONFLICT(provider,day) DO UPDATE SET used=MAX(used,excluded.used)", PROVIDER, m, r.used),
+      ...(scope ? [s(env, "INSERT INTO provider_budget(provider,day,used) VALUES (?,?,?) ON CONFLICT(provider,day) DO UPDATE SET used=MAX(used,excluded.used)", `${PROVIDER}:${scope}`, m, r.scopeUsed)] : []),
+    ]);
+    return { ok: true };
+  }
   if (scope && !(await bump(env, `${PROVIDER}:${scope}`, m, scopeLimit))) return { ok: false, reason: "scope" };
   if (await bump(env, PROVIDER, m, monthlyCap(env))) return { ok: true };
   if (scope) await env.DB.batch([s(env, "UPDATE provider_budget SET used=used-1 WHERE provider=? AND day=? AND used>0", `${PROVIDER}:${scope}`, m)]);
   return { ok: false, reason: "monthly" };
 }
+// Leitura do diário autoritativo: indisponível = bloqueio explícito (503), nunca consumo zero.
+async function budgetSnapshot(env, q) {
+  try {
+    return await env.WEB_BUDGET.snapshot(q);
+  } catch (e) {
+    fail(503, "web_budget_unavailable", `Diário de consumo indisponível (${e.code ?? "erro"}): nenhuma consulta foi feita. Confira o arquivo de consumo antes de continuar.`);
+  }
+}
 export async function budgetStatus(env, at = now()) {
-  const used = (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", PROVIDER, month(at)).first())?.used ?? 0;
+  const used = env.WEB_BUDGET ? (await budgetSnapshot(env, { month: month(at) })).used : (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", PROVIDER, month(at)).first())?.used ?? 0;
   const cap = monthlyCap(env);
   return { month: month(at), used, cap, remaining: Math.max(0, cap - used), configured: !!executorKey(env), executor: isWebExecutor(env) ? "este ambiente" : "nenhum", registration: webRegistrationStatus(env), storage: webRegistrationStatus(env).allowed ? "confirmado neste ambiente" : "bloqueado", storageNotice: STORAGE_NOTICE, costPerQueryUsd: COST_PER_QUERY_USD };
 }
+// Limite por contexto com chave pelo conteúdo, não pelo identificador do registro: recriar a busca, a rodada ou a
+// empresa (ex.: banco em memória da prévia depois de reinício) não zera o limite.
+const keyPart = (v) => String(v ?? "-").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z0-9.,-]+/g, "_");
+export const searchScope = (x, segment) => `busca:${keyPart(x.iso3)}:${keyPart(x.product_id)}:${keyPart(segment)}`;
+export function roundScope(config, segment) {
+  const o = config.origin ?? {};
+  const where = o.municipalityCode ?? (o.municipality ? `${o.municipality}/${o.region ?? ""}` : typeof o.lat === "number" ? `${o.lat.toFixed(3)},${o.lon.toFixed(3)}` : o.label);
+  return ["rodada", o.country, config.commodity?.code, config.commodity?.productId, where, `${config.radius?.value}${config.radius?.unit ?? "km"}`, segment].map(keyPart).join(":");
+}
+export const companyScope = (c) => ["empresa", c.country_code, c.registration_id ? `${c.registration_id_type}-${c.registration_id}` : normalizeName(c.legal_name)].map(keyPart).join(":");
 async function scopeUsed(env, scope, at) {
+  if (env.WEB_BUDGET) return (await budgetSnapshot(env, { month: month(at), scope })).scopeUsed;
   return (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", `${PROVIDER}:${scope}`, month(at)).first())?.used ?? 0;
 }
 
@@ -79,14 +114,15 @@ async function scopeUsed(env, scope, at) {
 // sources: fontes gratuitas que cobrem o segmento [{ key, label, attempted, failed }]; pendingValidation: candidatas
 // da fonte ainda sem a validação automática; pertinent: candidatas pertinentes ao segmento; repeated: mesma consulta
 // já feita com sucesso (data).
-export function segmentGap({ label, sources, pendingValidation = 0, pertinent, repeated = null, min = SEGMENT_MIN }) {
+export function segmentGap({ label, sources, pendingValidation = 0, awaitingRun = 0, pertinent, repeated = null, min = SEGMENT_MIN }) {
   const pending = sources.filter((x) => !x.attempted);
   if (pending.length) return { allowed: false, code: "free_sources_first", reason: `${label}: rode antes as fontes gratuitas que cobrem este segmento (${pending.map((x) => x.label).join("; ")}).` };
+  if (awaitingRun && pertinent < min) return { allowed: false, code: "execution_first", reason: `${label}: execute a rodada para consolidar ${awaitingRun} candidata(s) nova(s) antes de buscar na web (a execução é gratuita).` };
   if (pendingValidation) return { allowed: false, code: "validation_first", reason: `${label}: termine a validação automática das candidatas gratuitas (${pendingValidation} aguardando).` };
   if (pertinent >= min) return { allowed: false, code: "no_gap", reason: `${label}: coberto pelas fontes gratuitas (${pertinent} candidata(s) pertinente(s) com site; mínimo ${min}).` };
   if (repeated) return { allowed: false, code: "already_queried", reason: `${label}: a mesma consulta já foi feita em ${repeated.slice(0, 10)}; repetir só gasta orçamento (o resultado não é guardado).` };
   const basis = !sources.length
-    ? "nenhuma fonte gratuita cobre este segmento"
+    ? `nenhuma fonte gratuita cobre este segmento${pertinent ? ` (${pertinent} candidata(s) pertinente(s) por outras entradas; mínimo ${min})` : ""}`
     : sources.every((x) => x.failed)
       ? "as fontes gratuitas deste segmento falharam (falha não é ausência de empresas: tente-as de novo também)"
       : `só ${pertinent} candidata(s) pertinente(s) com site neste segmento (mínimo ${min})`;
@@ -223,7 +259,7 @@ export async function foreignSegments(env, x, country, hs6, p, at = now()) {
       key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentRows.length, query,
       // Comprovação é qualificação: aparece à parte e nunca conta como cobertura (achar fábrica de ração ≠ compra de milho).
       evidence: { withOwnSignal: pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid").length, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
-      usedThisMonth: await scopeUsed(env, `search:${x.id}:${segment.key}`, at), limit: SCOPE_LIMIT.segment,
+      usedThisMonth: await scopeUsed(env, searchScope(x, segment.key), at), limit: SCOPE_LIMIT.segment,
     });
   }
   return out;
@@ -249,7 +285,7 @@ export async function foreignWebSearch(request, env, actor, rid, id, deps = {}) 
   if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
   const segment = segmentsFor(p.commodity).find((z) => z.key === g.key);
   const res = await guardedSearch(env, deps, {
-    at, scope: `search:${x.id}:${g.key}`, scopeLimit: SCOPE_LIMIT.segment,
+    at, scope: searchScope(x, g.key), scopeLimit: SCOPE_LIMIT.segment,
     params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
     record: ({ ok, count, error, ms }) =>
       commit(env, [
@@ -273,8 +309,8 @@ export async function foreignWebSearch(request, env, actor, rid, id, deps = {}) 
 // busca). Empresa nova: razão social, identificador, site (domínio), atividade com o trecho e a página. Empresa já
 // cadastrada: nada nela muda; só a relação com ESTA commodity (condições pendentes, perfil por indício, vínculo com a
 // busca, sinais próprios como evidência pendente). Decisão humana só nas pendências.
-async function persistForeign(env, actor, rid, { x, country, p, segment, v, review }) {
-  const at = now();
+async function persistForeign(env, actor, rid, { x, country, p, segment, v, review, at: at0 }) {
+  const at = at0 ?? now();
   const label = `Site da própria empresa, lido pelo Compass em ${at.slice(0, 10)} (domínio encontrado por busca web complementar)`;
   let companyId, reused;
   if (review?.decision === "link" || v.identity.decision === "same_company") {
@@ -343,7 +379,7 @@ export async function foreignWebRegister(request, env, actor, rid, id, deps = {}
       str(review.note, "motivo da decisão", 400);
     }
     try {
-      const r = await persistForeign(env, actor, rid, { x, country, p, segment, v, review: v.status === "review" ? review : null });
+      const r = await persistForeign(env, actor, rid, { x, country, p, segment, v, review: v.status === "review" ? review : null, at: deps.now?.() });
       results.push({ origin: `https://${host}/`, outcome: r.reused ? "linked" : "registered", companyId: r.companyId, unitNote: r.unitNote });
     } catch (e) {
       if (e?.status !== 409) throw e;
@@ -382,6 +418,12 @@ export async function roundSegments(env, r, at = now()) {
   const configured = new Set((r.config.sources ?? []).map((z) => z.id));
   const cands = (await s(env, "SELECT source_id,intake,payload_json FROM round_candidates WHERE round_id=?", r.id).all()).results.map((c) => ({ ...c, p: JSON.parse(c.payload_json) }));
   const calls = (await s(env, "SELECT source_id,outcome,note,called_at FROM round_source_calls WHERE round_id=?", r.id).all()).results;
+  const ests = (await s(env, "SELECT est_key,state_json,result_json FROM round_establishments WHERE round_id=?", r.id).all()).results.map((e) => ({ est_key: e.est_key, state: JSON.parse(e.state_json), result: JSON.parse(e.result_json) }));
+  const decisions = new Map((await s(env, "SELECT est_key,decision FROM round_decisions WHERE round_id=? AND superseded_at IS NULL", r.id).all()).results.map((d) => [d.est_key, d.decision]));
+  const coverage = roundCoverage({
+    segments: Object.keys(r.config.commodity?.segments ?? {}), establishments: ests, decisions, lastRunAt: r.last_run_at, min: SEGMENT_MIN,
+    candidates: (await s(env, "SELECT created_at,payload_json FROM round_candidates WHERE round_id=?", r.id).all()).results.map((c) => ({ created_at: c.created_at, payload: JSON.parse(c.payload_json) })),
+  });
   const out = [];
   for (const [key, g] of Object.entries(r.config.commodity?.segments ?? {})) {
     if (!g?.label) continue;
@@ -389,10 +431,16 @@ export async function roundSegments(env, r, at = now()) {
       const got = cands.some((c) => c.source_id === k), mine = calls.filter((c) => c.source_id === k);
       return { key: k, label: SOURCE_CATALOG[k].label, attempted: got || mine.length > 0, failed: !got && mine.length > 0 && mine.every((c) => c.outcome !== "ok") };
     });
-    const pertinent = cands.filter((c) => c.p.hints?.segment === key).length;
+    const cov = coverage[key];
     const query = roundSegmentQuery(r.config, g);
     const repeated = calls.find((c) => c.source_id === "brave-web" && c.outcome === "ok" && (c.note ?? "").startsWith(`${query.q} ·`))?.called_at ?? null;
-    out.push({ key, role: "processor", label: g.label, ...segmentGap({ label: g.label, sources: srcs, pertinent, repeated }), sources: srcs, pertinent, query, usedThisMonth: await scopeUsed(env, `round:${r.id}:${key}`, at), limit: SCOPE_LIMIT.segment });
+    out.push({
+      key, role: "processor", label: g.label,
+      ...segmentGap({ label: g.label, sources: srcs, awaitingRun: cov.awaitingRun, pertinent: cov.pertinentCompanies, repeated }),
+      sources: srcs, pertinent: cov.pertinentCompanies, coverage: cov, query,
+      evidence: { withOwnSignal: cov.purchaseProof, note: "compra comprovada entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
+      usedThisMonth: await scopeUsed(env, roundScope(r.config, key), at), limit: SCOPE_LIMIT.segment,
+    });
   }
   return out;
 }
@@ -412,7 +460,7 @@ export async function roundWebSearch(request, env, actor, rid, id, deps = {}) {
   const g = segs.find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.", { allowed: segs.map((z) => z.key) });
   if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
   const res = await guardedSearch(env, deps, {
-    at, scope: `round:${r.id}:${g.key}`, scopeLimit: SCOPE_LIMIT.segment, params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
+    at, scope: roundScope(r.config, g.key), scopeLimit: SCOPE_LIMIT.segment, params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
     record: ({ ok, count, error }) =>
       commit(env, [
         s(env, "INSERT INTO round_source_calls(id,round_id,source_id,called_at,outcome,note) VALUES (?,?,'brave-web',?,?,?)", crypto.randomUUID(), r.id, at, ok ? "ok" : "failed", ok ? `${g.query.q} · ${count} resultado(s) · lacuna: ${g.basis} · resultados não gravados` : `FALHA: ${error}`),
@@ -489,7 +537,7 @@ export async function companyPublicProfiles(request, env, actor, rid, companyId,
   const query = profileQuery(c, name, commodities);
   const at = deps.now?.() ?? now();
   const res = await guardedSearch(env, deps, {
-    at, scope: `company:${c.id}`, scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
+    at, scope: companyScope(c), scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
     record: ({ ok, count }) => commit(env, [auditStatement(env, actor, rid, "web_search.public_profiles", "company", c.id, { ok, results: count ?? 0 })]),
   });
   const names = [...new Set([name, exactName({ legal_name: c.legal_name }), c.trade_name].filter(Boolean))];

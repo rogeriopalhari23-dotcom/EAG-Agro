@@ -4030,7 +4030,24 @@ function segmentRows(st, run) {
       "div",
       { class: "toolbar" },
       text("small", `${g.label}: ${g.allowed ? `lacuna — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas deste segmento no mês)${g.evidence ? ` · ${g.evidence.withOwnSignal} com sinal próprio de compra/importação (${g.evidence.note})` : ""}`),
+      g.coverage ? coverageDetails(g.coverage) : null,
       g.allowed && st.budget.configured ? button(`Buscar na web: “${g.query.q}”`, () => run(g)) : null,
+    ),
+  );
+}
+// Cobertura da rodada pelos estabelecimentos consolidados: o que conta, por que o resto não conta e o próximo passo.
+// Cobertura, compra comprovada e autorização de contato aparecem separadas.
+function coverageDetails(c) {
+  return details(
+    `Cobertura: ${c.pertinentCompanies} empresa(s) pertinente(s) (${c.pertinentUnits} unidade(s))${c.awaitingRun ? ` · ${c.awaitingRun} aguardando execução` : ""}`,
+    el(
+      "div",
+      { class: "coverage" },
+      text("small", "Conta só o estabelecimento consolidado do segmento, com atividade sustentada por fonte, site válido para conferência e validação cadastral concluída; cada empresa conta uma vez."),
+      ...Object.values(c.reasons).map((r) => text("small", `Não conta — ${r}`)),
+      c.nextSteps.length ? text("small", `Próximos passos: ${c.nextSteps.join("; ")}.`) : null,
+      text("small", `Compra comprovada (qualificação, à parte): ${c.purchaseProof}.`),
+      text("small", `Contato: ${c.contact}.`),
     ),
   );
 }

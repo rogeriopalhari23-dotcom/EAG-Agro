@@ -997,13 +997,14 @@
         "src/web-permissions.js",
         "src/site-verification.js",
         "scripts/lib/public-site-fetch.mjs",
-        "scripts/lib/brave-ledger.mjs"
+        "scripts/lib/brave-ledger.mjs",
+        "src/rodada/coverage.js"
       ],
-      "acceptance": "Correções locais implementadas; suíte 641 + 2 + 37 sem falhas; quatro roteiros de navegador passaram. Nenhuma publicação nem consulta paga. Integrado ao repositório original em 23/10 (ramo revisao-independente-8d6b889, git apply sem conflito): suíte 641 + 2 + 37 e os quatro roteiros de navegador executados no Edge local.",
-      "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check",
+      "acceptance": "Correções locais implementadas; suíte 641 + 2 + 37 sem falhas; quatro roteiros de navegador passaram. Nenhuma publicação nem consulta paga. Integrado ao repositório original em 23/10 (ramo revisao-independente-8d6b889, git apply sem conflito): suíte 641 + 2 + 37 e os quatro roteiros de navegador executados no Edge local. 24/10: cobertura das Rodadas pelos estabelecimentos consolidados e decisões (site válido, atividade com fonte, validação concluída, descartes, área, papel, conflitos; empresa contada uma vez; segmentos separados); limites por busca, rodada, segmento e empresa persistentes no diário, com chaves estáveis e reserva antes da chamada; suíte 652 + 2 + 37; cinco roteiros de navegador no Edge.",
+      "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs",
       "evidence": "docs/implementation/EVIDENCIAS.md",
-      "blockedBy": "Direito de armazenamento do plano não confirmado; operação real bloqueia cadastro web por padrão.",
-      "next": "Corrigir a cobertura das Rodadas a partir de estabelecimentos e decisões (site, validação, duplicatas, descartes); confirmar o direito de armazenamento do plano Brave antes de qualquer cadastro web real; coordenar orçamento se houver mais de uma máquina."
+      "blockedBy": "Direito de armazenamento do plano Brave não confirmado (inclusive do domínio): cadastro web bloqueado por padrão no modo real. Orçamento entre máquinas sem coordenação.",
+      "next": "Confirmar o direito de armazenamento do plano Brave; decidir se a busca web complementar vai à produção (segredo, publicação, executor, orçamento por máquina)."
     }
   ]
 }
