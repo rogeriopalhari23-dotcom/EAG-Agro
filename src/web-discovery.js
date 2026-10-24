@@ -335,7 +335,7 @@ export async function foreignSegments(env, x, country, hs6, p, at = now()) {
     const repeated = runs.find((r) => r.source_label === WEB_LABEL && !/^FALHA:/.test(r.note ?? "") && (r.query_text ?? "").includes(`${query.q} (`))?.recorded_at ?? null;
     const gap = segmentGap({ label: segment.label, sources: srcs, pendingValidation, pertinent: pertinentIds.size, repeated });
     out.push({
-      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentIds.size, ambiguous: ids.ambiguous, identityNote: ids.ambiguous ? `${ids.ambiguous} candidata(s) só com site compartilhado e sem identificador: não contam como empresas a mais (conciliar para contar)` : null, query,
+      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentIds.size, ambiguous: ids.ambiguous, identityNote: ids.ambiguous ? `${ids.ambiguous} candidata(s) com site compartilhado e sem registro oficial: identidade ambígua, ainda não contam como empresas distintas. Próximo passo: conferir o registro oficial de cada uma — podem ser compradoras diferentes` : null, query,
       // Comprovação é qualificação: aparece à parte e nunca conta como cobertura (achar fábrica de ração ≠ compra de milho).
       evidence: { withOwnSignal: withSignal, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
       usedThisMonth: await scopeUsed(env, searchScope(x, segment.key), at), limit: SCOPE_LIMIT.segment,

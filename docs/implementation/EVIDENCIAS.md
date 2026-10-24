@@ -4099,3 +4099,24 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - cobertura: identidade forte (cadastro, registro) precede o site; site compartilhado sem identidade conta no máximo uma vez e o restante fica `ambiguous`, com aviso na linha do segmento; nada é fundido.
 - **Testes:** `tests/identidade-consumo-e-cobertura.test.mjs` (3, diário em arquivo temporário; falham no código anterior); suíte 658 + 2 + 37, 0 falhas; `ui-smoke` no Edge.
 - O diário real não foi lido nem alterado. Nenhuma consulta paga, publicação, contato ou alteração de produção.
+
+## 2026-10-24 — Verificação final: sequência do limite e aviso de ambiguidade na tela do Radar
+
+- **Sequência do limite (limite 3 por empresa)**, pela rota pública, com diário temporário:
+  - 1ª e 2ª sem registro: 200;
+  - registro oficial acrescentado; 3ª: 200 (saldo restante);
+  - 4ª: 429 `web_search_scope_limit`, sem chamada ao provedor e com o diário inalterado;
+  - reinício (banco novo, mesmo diário): a empresa recriada com registro, ou só com a razão social, segue em 429.
+  - No código de 2f392be, a 4ª passava (200). A descrição de 3f8aca9 ("a próxima consulta") estava imprecisa; o teste já verificava a sequência correta.
+  - Reservas distintas: cada chamada incrementa uma única chave (diário: 2 na razão social, 1 no registro, total +3).
+- **Tela do Radar Internacional:** `tests/ui-radar-identidade.mjs` (novo, Edge). Lê a linha renderizada do segmento:
+  - "lacuna — só 2 candidata(s) pertinente(s) com site neste segmento (mínimo 5)" para duas empresas de registros distintos no site do grupo, uma repetida por outra fonte;
+  - aviso das 5 linhas só com o site: identidade ambígua e próximo passo (conferir o registro oficial; podem ser compradoras diferentes);
+  - 1440 e 390 px sem rolagem horizontal nem erros de JavaScript.
+- **Alterações:**
+  - texto do aviso com o próximo passo explícito (`src/web-discovery.js`);
+  - teste de unidade da cobertura agora registra as duas fontes gratuitas como executadas e exige lacuna (antes passava com o segmento bloqueado por fonte pendente);
+  - nova regressão da sequência com diário e reinício.
+- **Execução:** `tests/identidade-consumo-e-cobertura.test.mjs` 4/4 (os 4 falham no código de 2f392be); suíte completa com a ponte 659 + 2 + 37, 0 falhas; `ui-radar-identidade` no Edge.
+- **Estado:** etapa técnica concluída no escopo testado. A eficácia comercial depende de avaliação real posterior.
+- O diário real não foi lido nem alterado. Nenhuma consulta paga, publicação, contato ou alteração de produção.

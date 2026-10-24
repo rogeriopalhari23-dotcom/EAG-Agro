@@ -12,7 +12,8 @@ import { openBraveLedger, ledgerBudget } from "../scripts/lib/brave-ledger.mjs";
 import * as wd from "../src/web-discovery.js";
 
 const NOW = () => new Date("2026-10-24T12:00:00.000Z");
-const brave = async (u, init) => (String(u).startsWith("https://api.search.brave.com/") ? Response.json({ web: { results: [] } }) : globalThis.__realFetch(u, init));
+const calls = { brave: 0 };
+const brave = async (u, init) => (String(u).startsWith("https://api.search.brave.com/") ? (calls.brave++, Response.json({ web: { results: [] } })) : globalThis.__realFetch(u, init));
 function base(t) {
   const ctx = setup();
   t.after(ctx.close);
@@ -53,6 +54,42 @@ test("D1: empresa usa parte da cota, recebe o registro oficial e continua só co
   assert.equal(r.data.error.code, "web_search_scope_limit", "sem nova cota ao receber o registro");
   // Empresa distinta com nome parecido: contador próprio.
   assert.equal((await profiles(api, await mk(api, "Kaffeehaus Beispiel AG"))).status, 200);
+});
+
+test("sequência pela rota, com diário: 2 sem registro → registro → 3ª permitida esgota → 4ª 429 sem chamar a Brave nem consumir; reinício mantém", async (t) => {
+  const file = tempLedger(t, { "2026-10": 30 });
+  const nameKey = await wd.companyScope({ country_code: "DE", legal_name: "Mühle Beispiel GmbH" });
+  const regKey = await wd.companyScope({ country_code: "DE", registration_id: "DE444555666", registration_id_type: "VAT" });
+  const start = calls.brave;
+  {
+    const ctx = base(t);
+    const ledger = withLedger(ctx, t, file);
+    const id = await mk(ctx.api, "Mühle Beispiel GmbH");
+    assert.deepEqual([(await profiles(ctx.api, id)).status, (await profiles(ctx.api, id)).status], [200, 200], "1ª e 2ª sem registro");
+    ctx.DB.raw.prepare("UPDATE companies SET registration_id='DE444555666',registration_id_type='VAT' WHERE id=?").run(id);
+    assert.equal((await profiles(ctx.api, id)).status, 200, "3ª, já com registro: usa a consulta que restava");
+    assert.equal(calls.brave - start, 3);
+    const before = readFileSync(file, "utf8");
+    const r4 = await profiles(ctx.api, id);
+    assert.deepEqual([r4.status, r4.data.error.code], [429, "web_search_scope_limit"], "4ª bloqueada");
+    assert.equal(calls.brave - start, 3, "a 4ª não chama o provedor");
+    assert.equal(readFileSync(file, "utf8"), before, "a 4ª não acrescenta consumo");
+    const data = JSON.parse(before);
+    // Reservas distintas: cada chamada incrementou uma única chave (2 pela razão social, 1 pelo registro).
+    assert.deepEqual([data["2026-10"], data._contextos["2026-10"][nameKey], data._contextos["2026-10"][regKey], data._vinculos[nameKey]], [33, 2, 1, regKey]);
+    ledger.close();
+  }
+  for (const extra of [{ registrationId: "DE444555666", registrationIdType: "VAT" }, {}]) {
+    // Reinício da prévia (banco novo, mesmo diário): recriada com o registro, ou só com a razão social.
+    const ctx = base(t);
+    const ledger = withLedger(ctx, t, file);
+    const before = readFileSync(file, "utf8");
+    const r = await profiles(ctx.api, await mk(ctx.api, "Mühle Beispiel GmbH", extra));
+    assert.deepEqual([r.status, r.data.error.code], [429, "web_search_scope_limit"]);
+    assert.equal(calls.brave - start, 3);
+    assert.equal(readFileSync(file, "utf8"), before);
+    ledger.close();
+  }
 });
 
 test("diário: histórico nas duas identificações somado sem dupla conta; vínculo persiste após reinício e renomeação; simultâneas; conflito exige conciliação", async (t) => {
@@ -104,6 +141,7 @@ async function search(t) {
   const s = (await ctx.api(`/api/campaigns/${sel.data.campaigns[0].id}/foreign-search`, "POST", { confirm: true })).data;
   const src = crypto.randomUUID();
   ctx.DB.raw.prepare("INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,result_count,api_calls,cost_usd,recorded_by) VALUES (?,?,'OpenStreetMap (Overpass)','adapter',0,1,0,'system-admin')").run(src, s.id);
+  ctx.DB.raw.prepare("INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,result_count,api_calls,cost_usd,recorded_by) VALUES (?,?,'Deutscher Kaffeeverband — Kaffeekontakte','adapter',0,1,0,'system-admin')").run(crypto.randomUUID(), s.id); // as duas fontes gratuitas já rodaram
   let n = 0;
   const add = ({ website, registry = null, source = "osm" }) => ctx.DB.raw.prepare("INSERT INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,website,record_url,activity_code,registry_id,registry_type,validated_at) VALUES (?,?,?,?,?,'processor',?,?,'https://registro.invalid','craft=coffee_roaster',?,?,?)")
     .run(`c${++n}`, s.id, src, source, `x${n}`, `Rösterei ${n} (fictícia)`, website, registry, registry ? "VAT" : null, "2026-10-20T00:00:00.000Z");
@@ -121,7 +159,7 @@ test("cobertura internacional: empresas distintas no site do grupo contam separa
   a.add({ website: "https://grupo.invalid/" }); // sem identificador no site do grupo: pode ser uma delas ou outra
   const g = await a.roaster();
   assert.deepEqual([g.pertinent, g.ambiguous], [2, 1]);
-  assert.match(g.identityNote, /não contam como empresas a mais/);
+  assert.match(g.identityNote, /ainda não contam como empresas distintas. Próximo passo: conferir o registro oficial/);
 
   const b = await search(t);
   b.add({ website: "https://alfa.invalid/", registry: "DE200000001" });
@@ -132,5 +170,6 @@ test("cobertura internacional: empresas distintas no site do grupo contam separa
   for (let i = 0; i < 6; i++) c.add({ website: "https://compartilhado.invalid/" }); // seis linhas, só o site em comum
   const gc = await c.roaster();
   assert.deepEqual([gc.pertinent, gc.ambiguous], [1, 5]);
-  assert.notEqual(gc.code, "no_gap", "identidade presumida não declara cobertura");
+  assert.equal(gc.allowed, true, "identidade presumida não declara cobertura: segue lacuna");
+  assert.match(gc.basis, /^só 1 candidata\(s\) pertinente\(s\) com site neste segmento \(mínimo 5\)$/);
 });

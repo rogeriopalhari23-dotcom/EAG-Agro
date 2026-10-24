@@ -987,7 +987,7 @@
     {
       "id": "REVISAO-BRAVE-INDEPENDENTE-20261023",
       "title": "Revisão independente da integração web e orçamento local",
-      "status": "partial",
+      "status": "implemented",
       "dependsOn": [
         "REVISAO-INCREMENTAL-20261022"
       ],
@@ -1000,10 +1000,10 @@
         "scripts/lib/brave-ledger.mjs",
         "src/rodada/coverage.js"
       ],
-      "acceptance": "Correções locais implementadas; suíte 641 + 2 + 37 sem falhas; quatro roteiros de navegador passaram. Nenhuma publicação nem consulta paga. Integrado ao repositório original em 23/10 (ramo revisao-independente-8d6b889, git apply sem conflito): suíte 641 + 2 + 37 e os quatro roteiros de navegador executados no Edge local. 24/10: cobertura das Rodadas pelos estabelecimentos consolidados e decisões (site válido, atividade com fonte, validação concluída, descartes, área, papel, conflitos; empresa contada uma vez; segmentos separados); limites por busca, rodada, segmento e empresa persistentes no diário, com chaves estáveis e reserva antes da chamada; suíte 652 + 2 + 37; cinco roteiros de navegador no Edge. 24/10: empresa que recebe registro continua só com o saldo (vínculo atômico e persistente, conflito exige conciliação); cobertura internacional com identidade forte antes do site e ambiguidade explícita; suíte 658 + 2 + 37.",
-      "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs; tests/identidade-consumo-e-cobertura.test.mjs",
+      "acceptance": "Correções locais implementadas; suíte 641 + 2 + 37 sem falhas; quatro roteiros de navegador passaram. Nenhuma publicação nem consulta paga. Integrado ao repositório original em 23/10 (ramo revisao-independente-8d6b889, git apply sem conflito): suíte 641 + 2 + 37 e os quatro roteiros de navegador executados no Edge local. 24/10: cobertura das Rodadas pelos estabelecimentos consolidados e decisões (site válido, atividade com fonte, validação concluída, descartes, área, papel, conflitos; empresa contada uma vez; segmentos separados); limites por busca, rodada, segmento e empresa persistentes no diário, com chaves estáveis e reserva antes da chamada; suíte 652 + 2 + 37; cinco roteiros de navegador no Edge. 24/10: empresa que recebe registro continua só com o saldo (vínculo atômico e persistente, conflito exige conciliação); cobertura internacional com identidade forte antes do site e ambiguidade explícita; suíte 658 + 2 + 37. Verificação final 24/10 (etapa técnica concluída no escopo testado): sequência do limite pela rota com diário temporário (2 sem registro, registro, 3ª permitida, 4ª 429 sem provedor nem consumo, reinício mantém); tela do Radar Internacional renderiza 2 empresas por identidade, aviso de ambiguidade com próximo passo e lacuna mantida, 1440/390 px; suíte 659 + 2 + 37. A eficácia comercial depende de avaliação real posterior.",
+      "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs; tests/identidade-consumo-e-cobertura.test.mjs; tests/ui-radar-identidade.mjs",
       "evidence": "docs/implementation/EVIDENCIAS.md",
-      "blockedBy": "Direito de armazenamento do plano Brave não confirmado (inclusive do domínio): cadastro web bloqueado por padrão no modo real. Orçamento entre máquinas sem coordenação.",
+      "blockedBy": "Pendências externas, fora do escopo técnico testado: direito de armazenamento do plano Brave não confirmado (inclusive do domínio), cadastro web bloqueado por padrão no modo real; orçamento entre máquinas sem coordenação; avaliação comercial real.",
       "next": "Confirmar o direito de armazenamento do plano Brave; decidir se a busca web complementar vai à produção (segredo, publicação, executor, orçamento por máquina)."
     }
   ]

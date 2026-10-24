@@ -131,10 +131,25 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
 - **Cobertura do Radar Internacional: precedência de identidade.**
   - A identidade vem do cadastro aceito ou do registro oficial. Linhas que compartilham uma dessas chaves são a mesma empresa.
   - Empresas comprovadamente distintas contam separadas, mesmo com o site do grupo em comum.
-  - O site só identifica quando não há identidade forte. Linha só com site compartilhado conta uma vez por site e nunca soma a uma empresa já identificada naquele site. As demais linhas ficam como `ambiguous`, com `identityNote` explicando que não contam como empresas a mais até a conciliação.
+  - O site só identifica quando não há identidade forte. Linha só com site compartilhado conta uma vez por site e nunca soma a uma empresa já identificada naquele site. As demais linhas ficam como `ambiguous`, com `identityNote`: identidade ambígua, ainda não contam como empresas distintas; próximo passo, conferir o registro oficial de cada uma, porque podem ser compradoras diferentes.
   - Ambiguidade não declara cobertura. Nada é fundido: unidades, papéis, comprovação de compra e decisores continuam por candidata e por commodity.
   - O aviso aparece na linha do segmento na tela do Radar.
-- **Testes:** `tests/identidade-consumo-e-cobertura.test.mjs`, com 3 testes pelas rotas públicas e diário temporário. Os três falham no código anterior. Cobrem empresa que recebe o registro com só o saldo restante, histórico nas duas identificações, reinício, chamadas simultâneas, conflito, empresas distintas no site do grupo, a mesma empresa em duas fontes e site compartilhado sem identidade.
+- **Testes:** `tests/identidade-consumo-e-cobertura.test.mjs`, com 4 testes pelas rotas públicas e diário temporário. Os quatro falham no código de 2f392be. Cobrem empresa que recebe o registro com só o saldo restante, histórico nas duas identificações, reinício, chamadas simultâneas, conflito, empresas distintas no site do grupo, a mesma empresa em duas fontes e site compartilhado sem identidade.
+- **Verificação final (24/10).**
+  - **Sequência do limite** (limite 3 por empresa), conferida pela rota pública com diário temporário:
+    1. 1ª e 2ª consultas sem registro: 200;
+    2. o cadastro recebe o registro oficial;
+    3. 3ª consulta: 200, usa o saldo restante;
+    4. 4ª consulta: 429 `web_search_scope_limit`, sem chamar o provedor e sem alterar o diário;
+    5. depois do reinício (banco novo, mesmo diário), a empresa recriada com o registro ou só com a razão social continua em 429.
+  - No código anterior, era a 4ª consulta que passava (200): o registro abria cota nova. Na descrição de 3f8aca9, essa reprodução saiu como "a próxima consulta", o que estava impreciso.
+  - **Reservas distintas:** cada reserva incrementa uma única chave, a do registro quando existe, e nunca as duas. O histórico de cada identificação corresponde a chamadas diferentes, por isso a soma não conta nada duas vezes. O diário confere isso: 2 na razão social, 1 no registro, total do mês +3.
+  - **Tela do Radar Internacional** (`tests/ui-radar-identidade.mjs`, Edge, fora do `npm run check`). O roteiro abre a busca de empresas pelo caminho do usuário e lê a linha do segmento renderizada. Cenário: duas empresas com registros distintos no site do grupo, uma delas repetida por outra fonte, e cinco linhas só com o site.
+    - A linha mostra "lacuna — só 2 candidata(s) pertinente(s) … (mínimo 5)", em vez de coberto.
+    - Mostra o aviso das 5 ambíguas com o próximo passo.
+    - O botão da busca complementar continua disponível.
+    - Em 1440 e 390 px: fonte do aviso ≥ 12 px, nada sai da largura, sem rolagem horizontal e sem erros de JavaScript.
+  - Durante a verificação, o teste de unidade da cobertura passava com o segmento bloqueado por "rode antes as fontes gratuitas". Agora os dois testes registram as duas fontes gratuitas como executadas e exigem lacuna explícita.
 
 ## 1. Quando a Brave complementa a pesquisa (regra única, por segmento)
 
