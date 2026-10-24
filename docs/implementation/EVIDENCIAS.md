@@ -4120,3 +4120,21 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Execução:** `tests/identidade-consumo-e-cobertura.test.mjs` 4/4 (os 4 falham no código de 2f392be); suíte completa com a ponte 659 + 2 + 37, 0 falhas; `ui-radar-identidade` no Edge.
 - **Estado:** etapa técnica concluída no escopo testado. A eficácia comercial depende de avaliação real posterior.
 - O diário real não foi lido nem alterado. Nenhuma consulta paga, publicação, contato ou alteração de produção.
+
+## 2026-10-24 — Avaliação real, pequena e gratuita, da descoberta e da qualificação pública
+
+- **Execução:** commit 8cc3985, modo real da prévia em worktree isolado, sem chave da Brave (diário real não aberto), banco em memória, exploração contínua desligada. Prospecção automática nos 5 pares; lista mensal montada pela rotina a partir do extrato público; SIPEAGRO importado na rodada de Goiás (etapa assistida).
+- **Fluxo:** 457 candidatas ou unidades. No exterior, 114 empresas aceitas em descoberta e 55 exceções; em Goiás, 285 unidades, todas em exceção por CNPJ mascarado. Porte desconhecido em 100%; nenhum trader separado; triagem de sanções pendente em todas (ambiente sem listas importadas).
+- **Amostra:** 9 empresas, critério fixado antes da conferência; Chile com 1, sem preenchimento forçado.
+  - 7 pertinentes;
+  - 2 com compra declarada;
+  - 0 com importação do Brasil comprovada;
+  - 0 responsáveis por compras identificados;
+  - 2 vínculos de representante legal confirmados pelo Impressum;
+  - 4 com canal geral publicado;
+  - 1 falso positivo do mapa (Espanha);
+  - 1 domínio inexistente (Chile);
+  - 1 unidade de Goiás conciliada por CNPJ assistido e consulta automática à Receita.
+- **Próxima prioridade:** conciliação do CNPJ completo das unidades do SIPEAGRO por fonte pública aberta.
+- **Relatório:** `docs/implementation/revisao-2026-10-22/AVALIACAO-REAL-20261024.md`. Nominal e bruto em `%LOCALAPPDATA%\eag-compass-avaliacao-20261024\`, fora do Git.
+- Nenhuma consulta paga, contato, envio, publicação ou alteração de produção; T11, sanções, supressões e aprovações preservadas.
