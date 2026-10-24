@@ -143,3 +143,18 @@ test("rodada pelas rotas: CNPJ completo pela lista oficial, consulta à Receita 
   assert.deepEqual([r2.total, r2.counters.created, r2.counters.updated, r2.lookups.cached], [total, 0, 0, 5]);
   assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM round_establishments WHERE round_id=?").get(rid).n, total, "sem linhas provisórias antigas sobrando");
 });
+
+test("lista já carregada antes da primeira execução: origem da conciliação registrada desde a 1ª e 2ª execução sem mudança", async (t) => {
+  const ctx = setup();
+  t.after(ctx.close);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(RECEITA[ID.alfa]);
+  t.after(() => (globalThis.fetch = realFetch));
+  await ctx.api("/api/reference/official-ids", "POST", { listDate: "2026-07-21", entries: [{ registry: "GO 000101-0", id: ID.alfa, name: "ALFA RACOES LTDA", status: "Ativo" }] });
+  const rid = (await ctx.api("/api/rounds", "POST", { name: "Lista antes (fictícia)", config: CONFIG })).data.id, base = `/api/rounds/${rid}`;
+  await ctx.api(`${base}/candidates`, "POST", { intake: "import", source: "mapa-sipeagro", text: [HEAD, row("Rio Verde", "GO0001010", ID.alfa, "ALFA RAÇÕES LTDA")].join("\n") });
+  const run = async () => { await ctx.api(`${base}/preflight-ack`, "POST", { revision: (await ctx.api(base)).data.revision }); return (await ctx.api(`${base}/run`, "POST", {})).data; };
+  assert.deepEqual((await run()).counters, { created: 1, updated: 0, unchanged: 0 });
+  assert.deepEqual((await ctx.api(`${base}/export`)).data.results[0].conciliatedFrom, ["BR:nome:alfa racoes ltda|rio verde|GO"]);
+  assert.deepEqual((await run()).counters, { created: 0, updated: 0, unchanged: 1 });
+});

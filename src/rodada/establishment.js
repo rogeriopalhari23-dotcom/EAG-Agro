@@ -34,7 +34,7 @@ export function mergeCandidates(list) {
     const k = establishmentKey(c);
     const cur = map.get(k.key);
     if (!cur) {
-      map.set(k.key, { key: k.key, provisional: k.provisional, root: k.root, country: c.country, registrationId: normalizeId(c.country, c.registrationId), names: [...new Set(names.filter(Boolean))], municipalities: [...new Set(municipalities.filter(Boolean))], region: c.region ?? null, unit: c.unit ?? null, sources: [...(c.sources ?? [])], evidence: [...(c.evidence ?? [])], hints: { ...(c.hints ?? {}) } });
+      map.set(k.key, { key: k.key, provisional: k.provisional, root: k.root, country: c.country, registrationId: normalizeId(c.country, c.registrationId), names: [...new Set(names.filter(Boolean))], municipalities: [...new Set(municipalities.filter(Boolean))], region: c.region ?? null, unit: c.unit ?? null, sources: [...(c.sources ?? [])], evidence: [...(c.evidence ?? [])], hints: { ...(c.hints ?? {}) }, ...(c.conciliatedFrom?.length ? { conciliatedFrom: [...c.conciliatedFrom] } : {}) });
       continue;
     }
     for (const n of names) if (n && !cur.names.includes(n)) cur.names.push(n);

@@ -16,12 +16,19 @@ const text = execFileSync("pdftotext", ["-layout", "-enc", "UTF-8", pdf, "-"], {
 const { entries, skipped } = parseMapaList(text);
 console.log(`Lista ${listDate} (sha256 ${fileSha256.slice(0, 12)}…): ${entries.length} registro(s) com CNPJ válido; sem CNPJ ${skipped.noCnpj}; CNPJ inválido ${skipped.invalidCnpj}.`);
 if (!base) process.exit(0);
+// Partes abaixo do limite de 64 KB por requisição do Worker.
+const parts = [];
+for (let cur = [], size = 0, k = 0; k <= entries.length; k++) {
+  const e = entries[k], len = e ? JSON.stringify(e).length + 1 : 0;
+  if (!e || size + len > 50_000 || cur.length >= 2000) { if (cur.length) parts.push(cur); cur = []; size = 0; }
+  if (e) { cur.push(e); size += len; }
+}
 let listId = null;
-for (let k = 0; k < entries.length; k += 2000) {
-  const body = { ...(listId ? { listId } : { listDate, sourceUrl, fileSha256 }), entries: entries.slice(k, k + 2000) };
+for (const [k, part] of parts.entries()) {
+  const body = { ...(listId ? { listId } : { listDate, sourceUrl, fileSha256 }), entries: part };
   const r = await fetch(`${base}/api/reference/official-ids`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) });
   const out = await r.json();
   if (r.status >= 300) throw new Error(`Carga recusada (${r.status}): ${out?.error?.message}`);
   listId = out.listId;
-  console.log(`parte ${k / 2000 + 1}: ${out.received} recebida(s), ${out.rejected} recusada(s), total ${out.total}`);
+  console.log(`parte ${k + 1}/${parts.length}: ${out.received} recebida(s), ${out.rejected} recusada(s), total ${out.total}`);
 }
