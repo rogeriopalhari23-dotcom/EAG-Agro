@@ -89,6 +89,20 @@ CF_ACCESS_TOKEN=... node scripts/import-sanctions.mjs --list cnep --base https:/
 
 No Windows, se o Node recusar certificado de algum portal, rode com `node --use-system-ca`. Depois de importar, refaça a triagem das empresas (lista nova torna a anterior desatualizada).
 
+## Lista oficial do MAPA com CNPJ completo (conciliação das unidades do SIPEAGRO, desde 2026-10-24)
+
+O arquivo aberto do SIPEAGRO traz o CNPJ mascarado. A lista oficial em PDF ("Lista de estabelecimentos fabricantes, importadores, fracionadores e armazenadores de produtos para alimentação animal registrados no MAPA") traz o número do registro e o CNPJ completo. Carregada uma vez, a rodada concilia sozinha as unidades em qualquer estado e para qualquer commodity, pela regra de `src/rodada/official-ids.js`; o que não fecha fica em exceção com o motivo.
+
+```
+node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --data AAAA-MM-DD --url <endereço oficial>                 # só conta
+CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --data AAAA-MM-DD --url <endereço> --base https://<compass>
+```
+
+- **Requisitos:** `pdftotext` (poppler) no computador que carrega. A rota é de Administrador.
+- **Data:** `--data` é a data impressa no topo da lista. Cada carga é uma versão nova, e vale a mais recente.
+- **Depois de carregar:** reexecute as rodadas. As unidades conciliadas seguem para a Receita com o limite da fonte; o que não couber no minuto fica adiado para a próxima execução.
+- **Página de listas do MAPA:** em 24/10/2026 pedia autenticação. A versão local de 21/07/2026, baixada em 06/10/2026, é a última conferida.
+
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
 Endereço workers.dev atrás do Access; fila nova com DLQ. Ordem (cada passo com autorização de Rogério; nada disso foi criado ainda):

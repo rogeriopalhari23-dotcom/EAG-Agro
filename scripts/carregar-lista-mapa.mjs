@@ -23,10 +23,13 @@ for (let cur = [], size = 0, k = 0; k <= entries.length; k++) {
   if (!e || size + len > 50_000 || cur.length >= 2000) { if (cur.length) parts.push(cur); cur = []; size = 0; }
   if (e) { cur.push(e); size += len; }
 }
+// Produção: CF_ACCESS_TOKEN=$(cloudflared access token -app=https://<compass>) (mesmo modo de scripts/import-sanctions.mjs).
+const headers = { "content-type": "application/json", origin: new URL(base).origin };
+if (process.env.CF_ACCESS_TOKEN) headers.cookie = `CF_Authorization=${process.env.CF_ACCESS_TOKEN}`;
 let listId = null;
 for (const [k, part] of parts.entries()) {
   const body = { ...(listId ? { listId } : { listDate, sourceUrl, fileSha256 }), entries: part };
-  const r = await fetch(`${base}/api/reference/official-ids`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) });
+  const r = await fetch(`${base}/api/reference/official-ids`, { method: "POST", headers, body: JSON.stringify(body) });
   const out = await r.json();
   if (r.status >= 300) throw new Error(`Carga recusada (${r.status}): ${out?.error?.message}`);
   listId = out.listId;

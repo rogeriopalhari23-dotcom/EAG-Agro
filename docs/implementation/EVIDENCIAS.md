@@ -4124,7 +4124,7 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 ## 2026-10-24 — Avaliação real, pequena e gratuita, da descoberta e da qualificação pública
 
 - **Execução:** commit 8cc3985, modo real da prévia em worktree isolado, sem chave da Brave (diário real não aberto), banco em memória, exploração contínua desligada. Prospecção automática nos 5 pares; lista mensal montada pela rotina a partir do extrato público; SIPEAGRO importado na rodada de Goiás (etapa assistida).
-- **Fluxo:** 457 candidatas ou unidades. No exterior, 114 empresas aceitas em descoberta e 55 exceções; em Goiás, 285 unidades, todas em exceção por CNPJ mascarado. Porte desconhecido em 100%; nenhum trader separado; triagem de sanções pendente em todas (ambiente sem listas importadas).
+- **Fluxo:** no exterior, 172 candidatas: 114 aceitas em descoberta (114 empresas únicas), 55 exceções e 3 descartadas automaticamente. Em Goiás, 285 estabelecimentos consolidados (277 do SIPEAGRO e 8 do mapa), todos em exceção por CNPJ mascarado. *(Corrigido em 24/10: a versão anterior somava as 172 candidatas aos 285 estabelecimentos como "457 candidatas ou unidades", categorias diferentes; ver AVALIACAO-REAL-20261024.md §8.)* Porte desconhecido em 100%; nenhum trader separado; triagem de sanções pendente em todas (ambiente sem listas importadas).
 - **Amostra:** 9 empresas, critério fixado antes da conferência; Chile com 1, sem preenchimento forçado.
   - 7 pertinentes;
   - 2 com compra declarada;
@@ -4138,3 +4138,37 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Próxima prioridade:** conciliação do CNPJ completo das unidades do SIPEAGRO por fonte pública aberta.
 - **Relatório:** `docs/implementation/revisao-2026-10-22/AVALIACAO-REAL-20261024.md`. Nominal e bruto em `%LOCALAPPDATA%\eag-compass-avaliacao-20261024\`, fora do Git.
 - Nenhuma consulta paga, contato, envio, publicação ou alteração de produção; T11, sanções, supressões e aprovações preservadas.
+
+## 2026-10-24 — Conciliação automática do CNPJ das unidades do SIPEAGRO pela lista oficial do MAPA
+
+- **Fonte reaproveitada:**
+  - a mesma da Rodada 1 de milho: lista oficial do MAPA em PDF, de 21/07/2026, baixada em 06/10/2026 (sha256 `fb21e78d…aee526`), com 5.681 registros com CNPJ válido;
+  - em 24/10/2026 a página do MAPA pediu autenticação, e não houve confirmação de versão mais nova.
+- **Implementação:** commits `9b98432` e `01ba7b0`.
+  - lista versionada (migração 0050) e rota de carga de Administrador;
+  - `scripts/carregar-lista-mapa.mjs`;
+  - regra em `src/rodada/official-ids.js`, aplicada na execução da rodada.
+- **Testes simulados:** `tests/conciliacao-lista-oficial.test.mjs`, com 3 testes:
+  - correspondência única;
+  - vários CNPJs;
+  - máscara divergente;
+  - razão social divergente, também quando é a Receita que diverge;
+  - situação não ativa;
+  - matriz e filial;
+  - município divergente;
+  - registro fora da lista;
+  - sem lista carregada;
+  - carga repetida;
+  - reexecução sem consulta nem alteração.
+  - A regressão da origem da conciliação falha sem a correção de `01ba7b0`.
+- **Suíte:** 661 + 2 + 37 em `9b98432`; final 662 + 2 + 37, 0 falhas.
+- **Real, isolado, sem chave da Brave:** commit `01ba7b0`; 10 unidades da avaliação, com critério fixado antes.
+  - 4 conciliadas automaticamente e 4 com cadastro ativo na Receita;
+  - 6 em exceção com motivo: 2 fora da lista, 2 com máscara divergente, 2 com razão social divergente;
+  - nenhuma intervenção manual;
+  - 4 consultas à Receita feitas, 1 adiada pelo limite de 3 por minuto, reaproveitadas nas reexecuções;
+  - 2ª e 4ª execuções sem consulta nova e sem alteração.
+  - Antes da correção, a mesma amostra também foi executada em `9b98432`, com mais 4 consultas.
+- **Universo:** pela regra e sem consulta, 214 das 277 unidades (77%) têm CNPJ consistente na lista.
+- **Contagem corrigida no relatório da avaliação:** separadas as 172 candidatas do exterior e os 285 estabelecimentos de Goiás.
+- Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato. T11, sanções, supressões e aprovações preservadas.
