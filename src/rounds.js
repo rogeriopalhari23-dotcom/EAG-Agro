@@ -20,6 +20,7 @@ import { currentPolicy } from "./prospect/engine.js";
 import { validCnpj } from "./prospect/site.js";
 import { uncoveredLimitations } from "./prospect/defaults.js";
 import { runRound } from "./rodada/batch.js";
+import { officialIdIndex } from "./official-ids.js";
 import { buildRegistrationBatch } from "./rodada/acceptance.js";
 import { brCnpjWs } from "./rodada/sources/br-cnpj-ws.js";
 import { osmRoundQuery, osmToCandidates } from "./rodada/sources/osm.js";
@@ -426,7 +427,10 @@ export async function executeRound(request, env, actor, rid, id, deps = {}) {
       }
     };
   }
-  const run = await runRound({ config: r.config, municipalities, candidates: cands, fetchers, state, now: at, clock: { now: () => 0, sleep: async () => {} } });
+  // Lista oficial de identificadores (registro → CNPJ completo), só para os registros desta rodada.
+  const registries = [...cands, ...Object.values(state.establishments).map((x) => x.input)].filter((c) => !c?.registrationId).map((c) => c?.hints?.sipeagroRegistry).filter(Boolean);
+  const officialIds = registries.length ? await officialIdIndex(env, registries) : null;
+  const run = await runRound({ config: r.config, municipalities, candidates: cands, fetchers, state, now: at, clock: { now: () => 0, sleep: async () => {} }, officialIds });
   if (!run.ok) fail(422, "round_failed", "A rodada não pôde ser executada.", { errors: run.errors });
   const keys = new Set(run.results.map((x) => x.key));
   const stmts = [];

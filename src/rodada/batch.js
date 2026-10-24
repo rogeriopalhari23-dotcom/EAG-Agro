@@ -6,6 +6,7 @@ import { municipalityIndex, resolveOrigin, distanceFor } from "./distance.js";
 import { mergeCandidates, conciliate, groupByRoot } from "./establishment.js";
 import { assess } from "./qualify.js";
 import { closureFor } from "./closure.js";
+import { applyOfficialIds } from "./official-ids.js";
 
 // Limite de taxa por fonte (consultas por minuto), com relógio e espera injetáveis.
 export function rateLimiter(perMinute, { now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
@@ -41,7 +42,7 @@ function classify(est, d, a, pendingConc, fetchProblem) {
 const PRIORITY = { qualified_purchase: 0, qualified_use: 1, exception: 2, discovery: 3, separated: 4, outside: 5 };
 
 // input: { config, municipalities, candidates, fetchers: { [sourceId]: async (est) => record }, state, clock, now }
-export async function runRound({ config: raw, municipalities, candidates, fetchers = {}, state = { establishments: {} }, clock = {}, now = new Date().toISOString() }) {
+export async function runRound({ config: raw, municipalities, candidates, fetchers = {}, state = { establishments: {} }, clock = {}, now = new Date().toISOString(), officialIds = null }) {
   const v = validateRoundConfig(raw);
   if (!v.ok) return { ok: false, errors: v.errors };
   const config = v.config;
@@ -50,7 +51,9 @@ export async function runRound({ config: raw, municipalities, candidates, fetche
   if (!origin) return { ok: false, errors: ["Origem não encontrada no conjunto de municípios: informe lat/lon ou um município existente."] };
   // Entram as candidatas novas e as já conhecidas da rodada (reexecução não duplica).
   const prev = Object.values(state.establishments ?? {}).map((s) => s.input);
-  const ests = mergeCandidates([...prev, ...candidates]);
+  // Identificador completo pela lista oficial do registro (src/rodada/official-ids.js), antes de juntar: a unidade
+  // conciliada passa a ter a chave do CNPJ e segue para a consulta cadastral; a que não fecha fica com o motivo.
+  const ests = mergeCandidates(applyOfficialIds([...prev, ...candidates], officialIds));
   const roots = groupByRoot(ests);
   const registrySources = (config.sources ?? []).filter((s) => s.kind === "registry");
   const limiters = new Map(registrySources.map((s) => [s.id, rateLimiter(s.rateLimitPerMinute, clock)]));

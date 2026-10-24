@@ -51,6 +51,19 @@ export function mergeCandidates(list) {
 // Nome para comparação: sem acento, caixa e sufixos societários (LTDA, S/A, EIRELI, ME, EPP).
 export const nameKey = (n) => normalizeName(n ?? "").replace(/\b(ltda|s a|sa|eireli|me|epp|cia|companhia)\b/g, " ").replace(/\s+/g, " ").trim();
 
+// Mesma razão social em outra grafia? Iguais sem espaços ("AGRO PASTORIL" = "AGROPASTORIL"), ou com a MESMA sequência de
+// palavras em que cada uma é a outra abreviada ("Prod." = "PRODUTORES", ≥ 3 letras), ignorando de/da/do/dos/das/e.
+// Não aproxima nomes diferentes: palavra a mais, a menos ou trocada continua divergente.
+const STOP = new Set(["de", "da", "do", "das", "dos", "e"]);
+export function sameLegalName(a, b) {
+  const ka = nameKey(a), kb = nameKey(b);
+  if (!ka || !kb) return false;
+  if (ka.replace(/\s+/g, "") === kb.replace(/\s+/g, "")) return true;
+  const ta = ka.split(" ").filter((w) => !STOP.has(w)), tb = kb.split(" ").filter((w) => !STOP.has(w));
+  if (ta.length !== tb.length) return false;
+  return ta.every((w, i) => w === tb[i] || (w.length >= 3 && tb[i].startsWith(w)) || (tb[i].length >= 3 && w.startsWith(tb[i])));
+}
+
 // Máscara pública de identificador (ex.: SIPEAGRO "**.***.379/***-**") compatível com o identificador completo?
 export function idMaskMatches(country, mask, id) {
   if (!mask || !id) return true;
@@ -101,7 +114,8 @@ function conciliateProvisional(ests) {
 // Conciliação empresa ↔ unidade ↔ identificador ↔ localização. Só registra pendências; não corrige nada sozinha.
 export function conciliate(est, registryRecord) {
   const pending = [];
-  if (est.provisional)
+  if (est.provisional && est.hints?.officialIdIssue) pending.push(est.hints.officialIdIssue);
+  else if (est.provisional)
     pending.push(est.hints?.conciliationOptions?.length
       ? `Sem identificador cadastral: ${est.hints.conciliationOptions.length} unidades identificadas com o mesmo nome e município (${est.hints.conciliationOptions.join(", ")}); escolher na conciliação.`
       : "Sem identificador cadastral completo da unidade: conciliar antes de qualificar.");
@@ -111,6 +125,10 @@ export function conciliate(est, registryRecord) {
     const regMun = registryRecord.municipality ? normalizeName(registryRecord.municipality) : null;
     if (regMun && est.municipalities.length && !est.municipalities.some((m) => normalizeName(m) === regMun))
       pending.push(`Município do cadastro (${registryRecord.municipality}) difere das fontes (${est.municipalities.join(" / ")}).`);
+    // CNPJ vindo da lista oficial: a razão social atual do cadastro precisa ser a mesma; diferente indica possível
+    // mudança de titularidade (notícia de venda não basta para dar como concluída, nem para descartar).
+    if (est.hints?.idBasis && registryRecord.legalName && !est.names.some((n) => sameLegalName(n, registryRecord.legalName)))
+      pending.push(`Razão social do cadastro (${registryRecord.legalName}) difere da lista oficial e do registro (${est.names.join(" / ")}): possível mudança de titularidade, conciliar.`);
   }
   return pending;
 }

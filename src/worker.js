@@ -34,6 +34,7 @@ import * as tasks from "./tasks.js";
 import * as openclaw from "./openclaw.js";
 import * as channels from "./channels.js";
 import * as tradeList from "./trade-list.js";
+import * as officialIds from "./official-ids.js";
 import * as importers from "./importers.js";
 import * as countryAnalysis from "./country-analysis.js";
 import * as selections from "./selections.js";
@@ -423,6 +424,7 @@ async function route(request, env, rid, internalActor = null) {
   if (path === "/api/radar/importers/summaries/rebuild" && method === "POST") return response(await importers.rebuildSummariesRoute(request, env, actor, rid));
   if (path === "/api/trade-list/versions" && method === "GET") return response(await tradeList.listVersions(env));
   if (path === "/api/trade-list/run" && method === "POST") return response(await tradeList.runNow(request, env, actor, rid), 202);
+  if (path === "/api/reference/official-ids" && method === "POST") return response(await officialIds.loadOfficialIds(request, env, actor, rid), 201);
   const tlr = path.match(/^\/api\/trade-list\/refresh\/([A-Za-z]{3})$/);
   if (tlr && method === "POST") return response(await tradeList.manualRefresh(request, env, actor, rid, tlr[1]), 202);
   const tlv = path.match(/^\/api\/trade-list\/versions\/([A-Za-z0-9-]+)\/resume$/);
