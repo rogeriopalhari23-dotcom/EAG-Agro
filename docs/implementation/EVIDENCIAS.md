@@ -4019,3 +4019,36 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Correção do registro anterior:** o domínio obtido pela Brave **é gravado** como site da empresa quando a candidata é registrada. A entrada anterior dizia que nenhum dado vindo da Brave era persistido, e isso não era exato. A pendência de armazenamento inclui o domínio.
 - **Testes:** suíte 627 + 2 + 37, com a ponte e suas dependências, 0 falhas. Edge 33/33 na prévia de demonstração.
 - Nenhuma consulta paga nova, publicação ou contato.
+
+
+## 2026-10-23 — Revisão independente do pacote sanitizado 8d6b889 (Codex, local)
+
+- Original conferido: SHA-256 `703405bc8fb46ab4926e088a906632841ab1974435face0c64807a4a04d60f27`; inventário de 1.339 arquivos íntegro.
+- Falhas reproduzidas: cadastro web sem executor/armazenamento; acesso a endereço local pela conferência de sites; IVA prevalecendo sobre endereço de outro país; conflito de registros dependendo da ordem; frase comercial confundida com endereço.
+- Correções locais: permissões de registro e interface coerentes; transporte HTTPS com DNS público fixado e redirecionamento restrito; conciliação de país; diário exclusivo, atômico e persistente do total mensal, sem reinício silencioso.
+- Suíte original: 627 + 2 Worker + 37 ponte. Suíte corrigida: 641 + 2 + 37, zero falhas. Os 14 testes novos são determinísticos; 8 falhas foram reproduzidas antes das correções.
+- Chromium local 153: `ui-smoke`, `ui-rodadas`, `ui-listas` e `ui-web-permissions` passaram. Migrações 0001–0049 aplicadas apenas em banco local vazio; nenhuma nova.
+- Armazenamento real não confirmado, portanto bloqueado por padrão. Fixtures habilitam apenas uma condição fictícia. Nenhuma chave real, consulta paga, publicação, contato ou alteração de produção.
+- Limitação funcional encontrada por leitura e ainda aberta: a contagem de cobertura em `roundSegments` usa apenas `hints.segment`, sem verificar site/validação/descartes.
+- Escopo, reprodução, limites e instruções em `revisao-2026-10-22/REVISAO-INDEPENDENTE-8d6b889.md`. Esta entrada descreve o patch na cópia de revisão, não afirma aplicação no repositório original.
+
+## 2026-10-23 — Integração da revisão independente no repositório original
+
+- **Pacote recebido:** `Compass-Revisao-8d6b889-20261023.zip`, com as 31 somas de `SHA256SUMS.txt` conferidas.
+  - O patch foi lido por inteiro antes de aplicar. Não traz chamadas de rede novas, dependências nem processos externos.
+  - A confirmação de armazenamento existe só no modo de demonstração da prévia e é fictícia.
+- **Aplicação:** ramo `revisao-independente-8d6b889`, criado a partir de `8d6b889` (sem commits posteriores). `git apply --check` e `git apply` passaram sem conflito.
+  - Os 14 arquivos de código e testes ficaram idênticos aos de referência do pacote; a única diferença é o fim de linha (CRLF no Windows).
+  - Em `EVIDENCIAS.md` e `sequence.json` as diferenças são só as da sanitização: os trechos alterados pelo patch entraram sobre o conteúdo real, sem marcadores.
+- **Testes executados aqui:**
+  - `npm ci` na raiz e em `bridge/`;
+  - `npm run check`: 641 + 2 + 37, 0 falhas;
+  - roteiros de navegador no Edge local: `ui-rodadas`, `ui-listas` e `ui-web-permissions` passaram.
+  - **Falha intermitente:** a primeira execução do `ui-smoke` falhou na captura de tela (`Page.captureScreenshot`), antes de qualquer verificação. O mesmo roteiro passou na base `8d6b889` e em duas novas tentativas na versão conciliada.
+- **Diferenças em relação ao patch:** nenhuma no código. Só este registro e a próxima ação em `sequence.json`.
+- **Pendências mantidas:**
+  - cobertura das Rodadas: `roundSegments` ainda conta só `hints.segment`;
+  - direito de armazenamento da Brave não confirmado, então o cadastro web segue bloqueado por padrão no modo real;
+  - orçamento entre máquinas;
+  - limites por contexto, que não persistem entre reinícios da prévia.
+- Nenhuma consulta paga, publicação, contato ou alteração de produção.

@@ -25,6 +25,8 @@ import { icpStatus } from "./profiles.js";
 import { SOURCE_CATALOG } from "./rodada/sources/catalog.js";
 import { segmentsFor, VOCAB } from "./commodity-vocab.js";
 import { readSite, verifyPages, hostOf } from "./site-verification.js";
+import { isWebExecutor, requireWebRegistration, webRegistrationStatus } from "./web-permissions.js";
+import { publicSiteUrl } from "./public-site-url.js";
 import { addCandidates } from "./rounds.js";
 
 export { VOCAB };
@@ -35,13 +37,13 @@ export const SEGMENT_MIN = 5; // candidatas pertinentes por segmento abaixo das 
 export const SCOPE_LIMIT = { segment: 2, company: 3 }; // consultas por segmento (busca ou rodada) e por empresa no mês
 export const VERIFY_MAX = 12; // sites conferidos por consulta (página inicial + até 2 internas cada)
 export const WEB_LABEL = "Busca web complementar (Brave Search)";
-export const STORAGE_NOTICE = "Da busca web, só o domínio é usado: o Compass abre o site da própria empresa e confere os dados lá. Ao registrar uma candidata, esse domínio é gravado como site da empresa. Título, descrição e link do resultado não são gravados. O direito de armazenamento do plano da Brave, inclusive do domínio, ainda não foi confirmado.";
+export const STORAGE_NOTICE = "Da busca web, só o domínio é usado: o Compass abre o site da própria empresa e confere os dados lá. Ao registrar uma candidata, esse domínio é gravado como site da empresa. Título, descrição e link do resultado não são gravados. O direito de armazenamento do plano da Brave, inclusive do domínio, precisa estar confirmado neste ambiente antes de registrar; sem isso, o cadastro fica bloqueado.";
 
 // ---------- executor e orçamento ----------
 // Executor único: só o ambiente marcado com WEB_SEARCH_EXECUTOR=1 (a prévia local, que desconta o consumo já registrado
 // da chave) usa a chave. Outro processo com a mesma chave (wrangler dev, produção) fica "não configurado": uma contagem
 // local não controla o consumo da chave em outra máquina ou processo.
-const executorKey = (env) => (env.WEB_SEARCH_EXECUTOR === "1" && env.BRAVE_SEARCH_API_KEY) || null;
+const executorKey = (env) => (isWebExecutor(env) && env.BRAVE_SEARCH_API_KEY) || null;
 const NOT_CONFIGURED = "Busca web não configurada neste ambiente (executor único: a prévia local com o consumo já registrado descontado).";
 const month = (at) => at.slice(0, 7);
 export const monthlyCap = (env) => {
@@ -67,7 +69,7 @@ export async function reserve(env, { at, scope, scopeLimit }) {
 export async function budgetStatus(env, at = now()) {
   const used = (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", PROVIDER, month(at)).first())?.used ?? 0;
   const cap = monthlyCap(env);
-  return { month: month(at), used, cap, remaining: Math.max(0, cap - used), configured: !!executorKey(env), executor: env.WEB_SEARCH_EXECUTOR === "1" ? "este ambiente" : "nenhum", storage: "bloqueado", storageNotice: STORAGE_NOTICE, costPerQueryUsd: COST_PER_QUERY_USD };
+  return { month: month(at), used, cap, remaining: Math.max(0, cap - used), configured: !!executorKey(env), executor: isWebExecutor(env) ? "este ambiente" : "nenhum", registration: webRegistrationStatus(env), storage: webRegistrationStatus(env).allowed ? "confirmado neste ambiente" : "bloqueado", storageNotice: STORAGE_NOTICE, costPerQueryUsd: COST_PER_QUERY_USD };
 }
 async function scopeUsed(env, scope, at) {
   return (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", `${PROVIDER}:${scope}`, month(at)).first())?.used ?? 0;
@@ -186,7 +188,7 @@ export function readiness(v, identity) {
   return { status: reasons.length ? "review" : "ready", reasons };
 }
 async function verifyDomain(env, tenant, deps, { origin, iso2, commodity, segment }) {
-  const pages = await readSite(origin, deps.siteFetch ?? deps.fetch ?? fetch);
+  const pages = await readSite(origin, deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch);
   const v = verifyPages({ pages, iso2, commodity, segment });
   const identity = v.reach ? await resolveIdentity(env, tenant, iso2, v) : { decision: "new", candidates: [] };
   return { ...v, identity, ...readiness(v, identity) };
@@ -321,6 +323,7 @@ async function persistForeign(env, actor, rid, { x, country, p, segment, v, revi
 // review = { decision: "new"|"link", companyId?, legalName?, note } — só para as pendências.
 export async function foreignWebRegister(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
+  requireWebRegistration(env);
   const { x, country, p } = await foreignContext(env, actor, id);
   if (x.status !== "open") fail(409, "search_closed", "Busca encerrada.");
   const i = await bodyJson(request);
@@ -328,7 +331,8 @@ export async function foreignWebRegister(request, env, actor, rid, id, deps = {}
   if (!Array.isArray(i.items) || !i.items.length || i.items.length > VERIFY_MAX) fail(422, "invalid_items", `Envie de 1 a ${VERIFY_MAX} sites.`);
   const results = [];
   for (const it of i.items) {
-    const host = hostOf(String(it.origin ?? ""));
+    let host = null;
+    try { host = hostOf(publicSiteUrl(String(it.origin ?? "")).href); } catch { /* endereço recusado antes da rede */ }
     if (!host || SEARCH_HOSTS.test(host) || classifyResult({ host, url: `https://${host}/` }) !== "company_site") { results.push({ origin: it.origin, outcome: "rejected", reasons: ["não é site de empresa"] }); continue; }
     const v = await verifyDomain(env, actor.tenant_id, deps, { origin: `https://${host}/`, iso2: country.iso2, commodity: p.commodity, segment });
     const review = it.review ?? null;
@@ -427,13 +431,16 @@ export async function roundWebSearch(request, env, actor, rid, id, deps = {}) {
 // conciliação (CNPJ, unidade, distância) e o cadastro seguem as regras da rodada.
 export async function roundWebRegister(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
+  requireWebRegistration(env);
   const r = await roundContext(env, actor, id);
+  if (r.status === "closed") fail(409, "round_closed", "Rodada encerrada.");
   const i = await bodyJson(request);
   const g = r.config.commodity?.segments?.[i.segment] ?? fail(422, "invalid_field", "Segmento inválido.");
   if (!Array.isArray(i.items) || !i.items.length || i.items.length > VERIFY_MAX) fail(422, "invalid_items", `Envie de 1 a ${VERIFY_MAX} sites.`);
   const results = [];
   for (const it of i.items) {
-    const host = hostOf(String(it.origin ?? ""));
+    let host = null;
+    try { host = hostOf(publicSiteUrl(String(it.origin ?? "")).href); } catch { /* endereço recusado antes da rede */ }
     if (!host || classifyResult({ host, url: `https://${host}/` }) !== "company_site") { results.push({ origin: it.origin, outcome: "rejected", reasons: ["não é site de empresa"] }); continue; }
     const v = await verifyDomain(env, actor.tenant_id, deps, { origin: `https://${host}/`, iso2: r.config.origin.country, commodity: r.config.commodity.code, segment: roundSegmentRule(r, i.segment) });
     if (v.status === "unreachable") { results.push({ origin: `https://${host}/`, outcome: "unreachable", reasons: v.reasons }); continue; }

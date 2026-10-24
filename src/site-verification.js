@@ -7,6 +7,7 @@
 import { VOCAB } from "./commodity-vocab.js";
 import { validCnpj } from "./prospect/site.js";
 import { validRut } from "./adapters/discovery.js";
+import { publicSiteUrl } from "./public-site-url.js";
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const words = (phrases) => [...new Set(phrases.flatMap((p) => String(p).toLowerCase().split(/[\s,]+/)).filter((w) => w.length >= 4 && !STOP.has(w)))];
@@ -81,11 +82,9 @@ export function legalName(text) {
   return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 // ---------- país da ENTIDADE ----------
-// Confirmado só por (a) identificador oficial que pertence ao país (IVA com o prefixo do país, P.IVA, CIF, RUT, CNPJ,
-// registro de comércio alemão com tribunal) ou (b) endereço da própria entidade: o trecho logo depois da razão social,
-// na página onde ela aparece, com o nome do país (e o código postal no formato do país, quando conhecido) e sem outro
-// país. Domínio de topo e menções soltas (clientes, filiais, mercados atendidos) são só indício.
-const ID_COUNTRY = { PIVA: "IT", CIF: "ES", RUT: "CL", CNPJ: "BR", HRB: "DE", HRA: "DE" };
+// Inscrição fiscal (inclusive IVA) pode pertencer a entidade não residente. Não confirma sede.
+// Registros nacionais e endereços são conciliados antes de decidir; contradições nunca usam o primeiro item.
+const ID_COUNTRY = { RUT: "CL", CNPJ: "BR", HRB: "DE", HRA: "DE" };
 const POSTAL = { DE: /\b\d{5}\b/, IT: /\b\d{5}\b/, ES: /\b\d{5}\b/, FR: /\b\d{5}\b/, BR: /\b\d{5}-?\d{3}\b/, NL: /\b\d{4}\s?[A-Z]{2}\b/, AT: /\b\d{4}\b/, CH: /\b\d{4}\b/, PT: /\b\d{4}-\d{3}\b/, PL: /\b\d{2}-\d{3}\b/ };
 const LANGS = ["en", "pt", "es", "de", "it", "fr", "nl"];
 // Códigos fora do ISO vigente ou agregados (Alemanha Oriental, União Europeia, zona do euro, ONU, desconhecido).
@@ -106,15 +105,9 @@ export const countriesIn = (text) => {
   const t = ` ${String(text).toLowerCase()} `;
   return [...new Set(regionNames().filter(([, n]) => new RegExp(`[^\\p{L}]${esc(n)}[^\\p{L}]`, "u").test(t)).map(([c]) => c))];
 };
-const vatCountry = (id) => (id.slice(0, 2) === "EL" ? "GR" : id.slice(0, 2));
 export function entityCountry({ pages, iso2, host, legalName, ids }) {
-  for (const i of ids) {
-    if (i.incomplete) continue;
-    const c = i.type === "VAT" ? vatCountry(i.id) : ID_COUNTRY[i.type];
-    if (!c) continue;
-    if (c === iso2) return { status: "confirmed", basis: `identificador oficial do país (${i.type} ${i.id})`, url: i.url ?? null };
-    return { status: "conflict", basis: `identificador oficial de outro país (${i.type} ${i.id})`, url: i.url ?? null };
-  }
+  const evidence = ids.filter((i) => !i.incomplete && ID_COUNTRY[i.type])
+    .map((i) => ({ country: ID_COUNTRY[i.type], basis: `registro nacional publicado (${i.type} ${i.id})`, url: i.url ?? null }));
   if (legalName) {
     const p = pages.find((x) => x.url === legalName.url);
     const at = p ? p.text.indexOf(legalName.name) : -1;
@@ -125,13 +118,20 @@ export function entityCountry({ pages, iso2, host, legalName, ids }) {
       const end = rest.search(/\.\s/);
       const win = legalName.name + (end >= 0 ? rest.slice(0, end) : rest);
       const found = countriesIn(win);
-      if (found.length === 1 && found[0] === iso2 && (!POSTAL[iso2] || POSTAL[iso2].test(win))) return { status: "confirmed", basis: "endereço da entidade logo depois da razão social", url: p.url };
-      if (found.length && !found.includes(iso2)) return { status: "conflict", basis: `endereço da entidade em outro país (${found.join(", ")})`, url: p.url };
+      // País + número solto não são endereço: exigir logradouro, número e formato postal conhecido.
+      // Países/formatos não reconhecidos ficam para revisão, sem inferir pelo domínio ou pela inscrição fiscal.
+      const street = /(?:straße|strasse|str\.|gasse|platz|weg|allee|kai|\b(?:street|road|avenue|rue|rua|avenida|calle|via|viale|praça|praca)\b)/i.test(win) && /\d/.test(win);
+      if (street) for (const c of found) if (POSTAL[c]?.test(win)) evidence.push({ country: c, basis: "endereço da entidade logo depois da razão social", url: p.url });
     }
   }
+  const countries = [...new Set(evidence.map((e) => e.country))];
+  if (countries.length > 1 || (countries.length === 1 && countries[0] !== iso2))
+    return { status: "conflict", basis: `registros ou endereço da entidade exigem conciliação (${countries.sort().join(", ")})`, url: evidence[0]?.url ?? null };
+  if (countries.length === 1) return { status: "confirmed", basis: evidence[0].basis, url: evidence[0].url };
   const tld = host?.endsWith(`.${(TLD[iso2] ?? iso2).toLowerCase()}`);
   const mentioned = pages.some((x) => countriesIn(x.text).includes(iso2));
-  if (tld || mentioned) return { status: "indicated", basis: [tld ? "domínio do país" : null, mentioned ? "menção ao país no site" : null].filter(Boolean).join(" e ") + " (só indício)", url: null };
+  const tax = ids.some((i) => ["VAT", "PIVA", "CIF"].includes(i.type));
+  if (tld || mentioned || tax) return { status: "indicated", basis: [tld ? "domínio do país" : null, mentioned ? "menção ao país no site" : null, tax ? "inscrição fiscal sem confirmação da sede" : null].filter(Boolean).join(" e ") + " (só indício)", url: null };
   return { status: "unconfirmed", basis: "nenhum endereço ou identificador do país encontrado", url: null };
 }
 const snippet = (text, re) => {
@@ -145,11 +145,41 @@ const SUB = /href="([^"#]*(impressum|imprint|legal|aviso-legal|mentions|note-leg
 export const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
 async function get(url, fetchImpl) {
   try {
-    const r = await fetchImpl(url, { redirect: "follow", headers: { "User-Agent": "EAG-Compass/0.3 (conferência pontual do site da própria empresa)", Accept: "text/html" }, signal: AbortSignal.timeout(15000) });
-    const html = r.ok ? (await r.text()).slice(0, 600000) : "";
-    return { url: r.url || url, status: r.status, text: text(html), html };
+    const home = publicSiteUrl(url);
+    let current = home;
+    const signal = AbortSignal.timeout(15000);
+    for (let n = 0; n <= 3; n++) {
+      const r = await fetchImpl(current.href, { redirect: "manual", headers: { "User-Agent": "EAG-Compass/0.3 (conferência pontual do site da própria empresa)", Accept: "text/html" }, signal });
+      const final = publicSiteUrl(r.url || current.href);
+      if (hostOf(final.href) !== hostOf(home.href)) throw Object.assign(new Error("Entidade alterada pelo redirecionamento"), { code: "unsafe_site_url" });
+      if ([301, 302, 303, 307, 308].includes(r.status)) {
+        await r.body?.cancel();
+        current = publicSiteUrl(new URL(r.headers.get("location") ?? "", current).href);
+        if (hostOf(current.href) !== hostOf(home.href)) throw Object.assign(new Error("Redirecionamento externo"), { code: "unsafe_site_url" });
+        continue;
+      }
+      const contentType = r.headers.get("content-type");
+      if (!r.ok || (contentType && !/^(?:text\/(?:html|plain)|application\/xhtml\+xml)\b/i.test(contentType))) {
+        await r.body?.cancel();
+        return { url: final.href, status: r.status, text: "", html: "" };
+      }
+      let size = 0, html = "";
+      const reader = r.body?.getReader(), decoder = new TextDecoder();
+      if (reader) try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 600000) throw Object.assign(new Error("Página excede o limite"), { code: "site_too_large" });
+          html += decoder.decode(value, { stream: true });
+        }
+        html += decoder.decode();
+      } finally { await reader.cancel().catch(() => {}); }
+      return { url: final.href, status: r.status, text: text(html), html };
+    }
+    throw Object.assign(new Error("Redirecionamentos demais"), { code: "site_redirect_limit" });
   } catch (e) {
-    return { url, status: 0, text: "", html: "", error: String(e?.cause?.code ?? e?.name ?? "erro") };
+    return { url, status: 0, text: "", html: "", error: String(e?.code ?? e?.cause?.code ?? e?.name ?? "erro") };
   }
 }
 // origin = https://domínio/ (só a página inicial e links internos dela; nunca o link profundo do resultado de busca).

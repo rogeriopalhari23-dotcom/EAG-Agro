@@ -4,6 +4,13 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
 
 ## Estado de fechamento (resumo único)
 
+> **Atualização após a revisão independente (23/10, `REVISAO-INDEPENDENTE-8d6b889.md`):**
+> - **Cadastro web:** exige o executor local (`ENVIRONMENT=local` e `WEB_SEARCH_EXECUTOR=1`) e a confirmação explícita do armazenamento (`BRAVE_STORAGE_RIGHTS=confirmed` mais `BRAVE_STORAGE_REFERENCE`). Sem isso, registro em lote, revisão, pesquisa assistida e pessoa vindos da busca web ficam bloqueados, e a tela retira os controles. No modo real, o padrão é bloqueado. Por isso o domínio só é gravado depois dessa confirmação.
+> - **Conferência dos sites:** aceita só HTTPS público; redirecionamentos ficam restritos ao mesmo domínio.
+> - **País:** IVA, P.IVA e CIF isolados passam a indício; o endereço exige logradouro, número e formato postal.
+> - **Diário de orçamento da prévia:** exclusivo, atômico e persistente.
+> - **Suíte:** 641 + 2 + 37. A contagem abaixo vale até `8d6b889`.
+
 **Implementado e testado localmente** no ramo `revisao-compass-20261022`, sem publicação:
 - Busca web complementar por segmento comercial, só quando as fontes gratuitas deixam lacuna (seção 1).
 - Orçamento reservado antes de cada chamada e executor único, que é a prévia local.

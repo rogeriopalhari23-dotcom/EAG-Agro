@@ -1,3 +1,4 @@
+import { requireWebRegistration } from "./web-permissions.js";
 // Rodadas de descoberta e qualificação pelo painel (fluxo geral; RODADAS-FLUXO-GERAL).
 // Criar e configurar a rodada → ver a área (IBGE) e as limitações ANTES de executar → trazer candidatas (descoberta
 // automática, importação ou pesquisa assistida) → executar (cadastro oficial com limite de taxa, conciliação, distância,
@@ -360,7 +361,7 @@ export async function addCandidates(request, env, actor, rid, id) {
     source = "assisted";
     // Vinda da busca web complementar: só com a página original da empresa conferida pela pessoa (resultado de busca
     // não é fonte e não é gravado).
-    if (i.candidate?.origin === "web_search") assertOriginalPage(i.candidate.sourceUrl, i.candidate.verifiedOnOriginalPage);
+    if (i.candidate?.origin === "web_search") { requireWebRegistration(env); assertOriginalPage(i.candidate.sourceUrl, i.candidate.verifiedOnOriginalPage); }
     const out = assistedCandidate(i.candidate, { country: config.origin.country, consultedAt: at, by: actor.id });
     if (!out.candidate) fail(422, "invalid_candidate", "Candidata inválida.", { errors: out.errors });
     candidates = [out.candidate];

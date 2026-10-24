@@ -28,7 +28,7 @@ async function world(t, { executor = true, cap } = {}) {
   const analysis = (await ctx.api("/api/country-analyses", "POST", { iso3: "DEU" })).data;
   const sel = await ctx.api(`/api/country-analyses/${analysis.id}/selections`, "POST", { items: [{ productId: "product-05", label: "Café", hs6: ["090111"] }] });
   const s = (await ctx.api(`/api/campaigns/${sel.data.campaigns[0].id}/foreign-search`, "POST", { confirm: true })).data;
-  if (executor) Object.assign(ctx.env, { WEB_SEARCH_EXECUTOR: "1", BRAVE_SEARCH_API_KEY: "chave-de-teste" });
+  if (executor) Object.assign(ctx.env, { WEB_SEARCH_EXECUTOR: "1", BRAVE_SEARCH_API_KEY: "chave-de-teste", BRAVE_STORAGE_RIGHTS: "confirmed", BRAVE_STORAGE_REFERENCE: "Condição simulada do teste, sem efeito real" });
   if (cap !== undefined) ctx.env.BRAVE_MONTHLY_CAP = String(cap);
   return { ...ctx, searchId: s.id, campaignId: sel.data.campaigns[0].id };
 }
@@ -281,7 +281,7 @@ test("país da entidade: menções a vários países, domínio e filiais são in
   assert.match(v("mercados.invalid").reasons.join(" "), /país da entidade não confirmado/);
   assert.equal(v("wien.invalid").country.status, "conflict");
   assert.match(v("wien.invalid").country.basis, /AT/);
-  assert.equal(v("kaffee-at.de").country.status, "conflict", "domínio .de não vence o IVA austríaco");
+  assert.equal(v("kaffee-at.de").country.status, "indicated", "IVA e domínio não comprovam o país da entidade");
   assert.equal(v("hafen.invalid").country.status, "confirmed");
   assert.equal(v("hafen.invalid").status, "ready");
   const out = await wd.foreignWebRegister(req({ segment: "trader", items: res.items.map((x) => ({ origin: x.origin })) }), env, admin, "rid", searchId, deps);

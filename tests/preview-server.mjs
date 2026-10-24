@@ -18,6 +18,9 @@ import { summaryCatchUp } from "../src/importers.js";
 import { exploreTick } from "../src/prospect/explore.js";
 import { simulatedWorld, nearestMunicipality } from "./helpers/simulated-world.mjs";
 import { sources as tradeSources, keepCountries, tradeParams, driver, AGRI, rec, MDIC_ROWS } from "./helpers/trade.mjs";
+import { createPublicSiteFetch } from "../scripts/lib/public-site-fetch.mjs";
+import { openBraveLedger } from "../scripts/lib/brave-ledger.mjs";
+import { monthlyCap } from "../src/web-discovery.js";
 
 const PORT = Number(process.env.PREVIEW_PORT || 8790);
 // Identificação discreta da instância servida (rodapé e /api/session): commit, alterações locais e início do processo.
@@ -189,6 +192,9 @@ const FAKE_SITES = {
   "https://esmagadora-previa.invalid/": shell("Esmagadora Prévia Ltda · CNPJ 11.222.333/0001-81 · Rio Verde, Goiás, Brasil (fictícia). Esmagadora de soja em grão."),
 };
 if (!REAL) {
+  // Apenas dados fictícios: esta confirmação não é carregada no modo real.
+  ctx.env.BRAVE_STORAGE_RIGHTS = "confirmed";
+  ctx.env.BRAVE_STORAGE_REFERENCE = "Demonstração fictícia isolada, sem autorização real";
   ctx.env.BRAVE_SEARCH_API_KEY = "simulada-previa";
   const prev = globalThis.fetch;
   globalThis.fetch = (u, init) => {
@@ -200,25 +206,29 @@ if (!REAL) {
     return prev(u, init);
   };
 } else {
-  const { existsSync, readFileSync: readSync, writeFileSync: writeSync } = await import("node:fs");
+  const { existsSync, readFileSync: readSync } = await import("node:fs");
   const vars = new URL("../.dev.vars.local", import.meta.url);
   const line = existsSync(vars) ? readSync(vars, "utf8").split(/\r?\n/).find((l) => l.startsWith("BRAVE_SEARCH_API_KEY=")) : null;
   const key = line ? line.slice("BRAVE_SEARCH_API_KEY=".length).trim().replace(/^"|"$/g, "") : "";
   if (key) ctx.env.BRAVE_SEARCH_API_KEY = key;
-  const ledger = process.env.BRAVE_USO_ARQUIVO ?? `${process.env.LOCALAPPDATA ?? "."}/eag-compass-amostra-brave/uso.json`;
-  const readLedger = () => { try { return JSON.parse(readSync(ledger, "utf8")); } catch { return {}; } };
-  const month = new Date().toISOString().slice(0, 7);
-  DB.raw.prepare("INSERT INTO provider_budget(provider,day,used) VALUES ('brave',?,?) ON CONFLICT(provider,day) DO UPDATE SET used=MAX(used,excluded.used)").run(month, readLedger()[month] ?? 0);
-  console.log(`Busca web: ${key ? "chave presente" : "sem chave"}; consumo já registrado no mês descontado: ${readLedger()[month] ?? 0}.`);
-  const prev = globalThis.fetch;
-  globalThis.fetch = (u, init) => {
-    if (BRAVE_API.test(String(u))) {
-      const l = readLedger();
-      l[month] = (l[month] ?? 0) + 1;
-      writeSync(ledger, JSON.stringify(l));
-    }
-    return prev(u, init);
-  };
+  ctx.env.WEB_SITE_FETCH = createPublicSiteFetch();
+  // Só configuração explícita do ambiente, nunca um campo da requisição. Ausente = cadastro bloqueado.
+  ctx.env.BRAVE_STORAGE_RIGHTS = process.env.BRAVE_STORAGE_RIGHTS;
+  ctx.env.BRAVE_STORAGE_REFERENCE = process.env.BRAVE_STORAGE_REFERENCE;
+  if (key) {
+    ctx.env.BRAVE_MONTHLY_CAP = process.env.BRAVE_MONTHLY_CAP;
+    const ledger = openBraveLedger(process.env.BRAVE_USO_ARQUIVO ?? `${process.env.LOCALAPPDATA ?? "."}/eag-compass-amostra-brave/uso.json`, { limit: monthlyCap(ctx.env) });
+    const syncUsed = ({ month, used }) => DB.raw.prepare("INSERT INTO provider_budget(provider,day,used) VALUES ('brave',?,?) ON CONFLICT(provider,day) DO UPDATE SET used=MAX(used,excluded.used)").run(month, used);
+    const initial = ledger.snapshot(); syncUsed(initial);
+    console.log(`Busca web: chave presente; consumo já registrado no mês: ${initial.used}. Executor exclusivo do diário.`);
+    process.once('exit', ledger.close);
+    for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { ledger.close(); process.exit(0); });
+    const prev = globalThis.fetch;
+    globalThis.fetch = (u, init) => {
+      if (BRAVE_API.test(String(u))) syncUsed(ledger.reserve()); // grava antes de enviar; erro bloqueia a chamada
+      return prev(u, init);
+    };
+  } else console.log('Busca web: sem chave; nenhuma consulta paga habilitada.');
 }
 
 // Mercados compradores: EXTRATO da base pública já construída (lista mensal em produção, lida somente por leitura;

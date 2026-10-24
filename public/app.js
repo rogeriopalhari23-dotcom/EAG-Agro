@@ -3841,7 +3841,8 @@ function publicProfilesBlock(companyId, done) {
   const name = input("Nome exato da empresa (vazio = nome cadastrado sem a forma jurídica)", "name", "text", "", false);
   const prod = acceptProduct();
   const out = el("div");
-  const suggestion = (p, consultedAt) => {
+  const suggestion = (p, consultedAt, registration) => {
+    if (!registration?.allowed) return text("small", registration?.reason ?? "Cadastro bloqueado até confirmar o direito de armazenamento neste ambiente.");
     // Nada do resultado da busca é pré-preenchido nem gravado: endereço, nome e cargo vêm do perfil aberto pela pessoa.
     const u = input("Endereço do perfil aberto (linkedin.com/in/…)", "sourceUrl", "url", "");
     const n = input("Nome como aparece no perfil", "name", "text", "");
@@ -3887,7 +3888,7 @@ function publicProfilesBlock(companyId, done) {
               text("small", p.description),
               text("small", `Incertezas: ${p.uncertainties.join("; ")}.`),
               el("small", {}, el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, "Abrir perfil público")),
-              p.match === "no_match" ? null : suggestion(p, r.consultedAt),
+              p.match === "no_match" ? null : suggestion(p, r.consultedAt, r.budget.registration),
             ),
           ),
         ),
@@ -3967,17 +3968,18 @@ function candidateRow(c, chosen) {
 }
 
 // Busca web complementar (Brave): por segmento sem cobertura das fontes gratuitas; o Compass confere o site da própria
-// empresa e registra em lote as sem pendência; só as ambiguidades pedem decisão. Nada do resultado da busca é gravado.
+// empresa e registra em lote as sem pendência quando o armazenamento está habilitado. O domínio é persistido;
+// título, descrição e link profundo da resposta não são gravados. Ambiguidades exigem decisão.
 const budgetLine = (b) => `Orçamento da busca web em ${b.month}: ${b.used} de ${b.cap} consultas usadas (US$ ${b.costPerQueryUsd.toFixed(3)} cada, dentro do crédito mensal)${b.configured ? "" : " · chave não configurada neste ambiente"}.`;
 const WEB_STATUS = { ready: ["sem pendência", "tag ok"], review: ["revisar", "tag warn"], unreachable: ["site sem resposta", "tag warn"] };
 const OUTCOME = { registered: "registrada", linked: "relacionada a empresa já cadastrada", review: "pendente de revisão", unreachable: "site sem resposta", rejected: "recusada", duplicate: "já estava na rodada" };
 // Um site conferido pelo Compass: o que a página original mostra (com a página de cada dado) e o motivo de revisão.
-function webItem(it, { register, allowLink }) {
+function webItem(it, { register, allowLink, canRegister }) {
   const v = it.verification;
   const lines = [
     v.legalName ? `Razão social: ${v.legalName.name} (${v.legalName.url})` : "Razão social: não encontrada no site",
     v.ids?.length ? `Identificadores: ${v.ids.map((x) => `${x.type} ${x.id}`).join(", ")}` : "Identificadores: nenhum publicado",
-    `País da entidade: ${v.country ? `${{ confirmed: "confirmado", indicated: "só indício", unconfirmed: "não confirmado", conflict: "outro país" }[v.country.status]} — ${v.country.basis}` : "—"}`,
+    `País da entidade: ${v.country ? `${{ confirmed: "confirmado", indicated: "só indício", unconfirmed: "não confirmado", conflict: "conflito" }[v.country.status]} — ${v.country.basis}` : "—"}`,
     v.activity ? `Atividade (${v.activity.url}): “${v.activity.quote}”` : "Atividade do segmento: não reconhecida",
     v.purchase || v.import ? `Declaração própria (sinal, não prova): “${(v.import ?? v.purchase).quote}”` : null,
     v.brazil ? "Menciona o Brasil (não comprova importação)" : null,
@@ -3998,7 +4000,7 @@ function webItem(it, { register, allowLink }) {
       ...lines.map((l) => text("small", l)),
       v.reasons?.length ? text("small", `Pendências: ${v.reasons.join("; ")}.`) : null,
       details("Dado da busca (só orienta; não é gravado)", text("small", `${it.fromSearch.title} — ${it.fromSearch.description}`)),
-      writable() && v.status === "review"
+      writable() && canRegister && v.status === "review"
         ? details("Decidir esta pendência", el("div", {}, decision.node, v.legalName ? null : legal.node, note.node, button("Registrar com esta decisão", async () => {
             const d = decision.control.value;
             await register([{ origin: it.origin, review: { decision: d.startsWith("link:") ? "link" : "new", companyId: d.startsWith("link:") ? d.slice(5) : undefined, legalName: legal.control.value || undefined, note: note.control.value } }]);
@@ -4009,6 +4011,7 @@ function webItem(it, { register, allowLink }) {
 }
 function webResults(r, { register, allowLink }) {
   const ready = r.items.filter((it) => it.verification.status === "ready");
+  const canRegister = r.budget.registration?.allowed === true;
   return el(
     "div",
     { class: "web-results" },
@@ -4016,8 +4019,9 @@ function webResults(r, { register, allowLink }) {
     text("small", `Conferência automática dos sites: ${r.counts.ready} sem pendência · ${r.counts.review} para revisar · ${r.counts.unreachable} sem resposta${r.notVerified ? ` · ${r.notVerified} não conferido(s) nesta consulta` : ""}.`),
     text("small", r.notice),
     text("small", budgetLine(r.budget)),
-    writable() && ready.length ? button(`Registrar as ${ready.length} sem pendência (empresa encontrada; compra, importação e GMO não verificados)`, () => register(ready.map((it) => ({ origin: it.origin }))), true) : null,
-    ...r.items.map((it) => webItem(it, { register, allowLink })),
+    text("small", r.budget.registration?.reason ?? "Cadastro web indisponível."),
+    writable() && canRegister && ready.length ? button(`Registrar as ${ready.length} sem pendência (empresa encontrada; compra, importação e GMO não verificados)`, () => register(ready.map((it) => ({ origin: it.origin }))), true) : null,
+    ...r.items.map((it) => webItem(it, { register, allowLink, canRegister })),
   );
 }
 function segmentRows(st, run) {

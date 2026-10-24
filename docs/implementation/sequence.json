@@ -983,6 +983,27 @@
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Armazenamento: confirmar no painel ou com o suporte da Brave se o plano permite guardar o domínio obtido (hoje gravado como site da empresa no registro) — se não, desligar o registro a partir da busca web. Uso fora da prévia local: autorizar segredo e publicação e decidir orçamento por máquina.",
       "next": "Confirmar o direito de armazenamento do plano da Brave (inclusive se o domínio pode ser guardado); depois, decidir se a busca web complementar vai à produção (segredo, publicação, executor e orçamento)."
+    },
+    {
+      "id": "REVISAO-BRAVE-INDEPENDENTE-20261023",
+      "title": "Revisão independente da integração web e orçamento local",
+      "status": "partial",
+      "dependsOn": [
+        "REVISAO-INCREMENTAL-20261022"
+      ],
+      "plan": "docs/implementation/revisao-2026-10-22/REVISAO-INDEPENDENTE-8d6b889.md",
+      "section": "Resultado e escopo",
+      "read": [
+        "src/web-permissions.js",
+        "src/site-verification.js",
+        "scripts/lib/public-site-fetch.mjs",
+        "scripts/lib/brave-ledger.mjs"
+      ],
+      "acceptance": "Correções locais implementadas; suíte 641 + 2 + 37 sem falhas; quatro roteiros de navegador passaram. Nenhuma publicação nem consulta paga. Integrado ao repositório original em 23/10 (ramo revisao-independente-8d6b889, git apply sem conflito): suíte 641 + 2 + 37 e os quatro roteiros de navegador executados no Edge local.",
+      "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check",
+      "evidence": "docs/implementation/EVIDENCIAS.md",
+      "blockedBy": "Direito de armazenamento do plano não confirmado; operação real bloqueia cadastro web por padrão.",
+      "next": "Corrigir a cobertura das Rodadas a partir de estabelecimentos e decisões (site, validação, duplicatas, descartes); confirmar o direito de armazenamento do plano Brave antes de qualquer cadastro web real; coordenar orçamento se houver mais de uma máquina."
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { requireWebRegistration } from "./web-permissions.js";
 // Pessoas de compras (2026-09-28), nos dois radares. Fluxo inspirado no Harpor (empresa-alvo → cargo-alvo → contato →
 // ficha → acompanhamento), sem automação do LinkedIn (proibida pelo User Agreement §8.2): fontes próprias e permitidas
 // (Impressum do site da empresa, QSA da Receita) e pesquisa assistida com links para o LinkedIn/site, registro manual.
@@ -369,6 +370,7 @@ export async function addPerson(request, env, actor, rid, companyId) {
   if (!sourceUrl) fail(422, "source_required", "Informe a URL da fonte onde a pessoa e o cargo aparecem.");
   // Sugestão da busca de perfis públicos: só depois de a pessoa abrir o perfil original (nada do resultado é fonte).
   if (i.origin === "web_search") {
+    requireWebRegistration(env);
     if (kind !== "linkedin_manual") fail(422, "invalid_field", "Sugestão de perfil público entra como LinkedIn (consulta manual).");
     assertOriginalPage(sourceUrl, i.verifiedOnOriginalPage, { profile: true });
   }
