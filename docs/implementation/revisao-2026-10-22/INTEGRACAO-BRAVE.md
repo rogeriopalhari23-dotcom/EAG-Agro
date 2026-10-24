@@ -102,6 +102,22 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
 - orçamento entre máquinas;
 - uso fora da prévia local.
 
+### Revisão de 24/10: papel por segmento e identidade do limite por empresa
+
+- **Papel por segmento nas Rodadas.** A cobertura agora respeita o papel exigido pelo segmento: `segment.role` na configuração, com `trader`, `distributor`, `importer`, `reseller` ou `wholesaler` para comércio; sem papel declarado, vale consumo.
+  - No segmento de consumo, trader ou revenda sem uso da commodity não conta.
+  - No segmento de comércio, só conta quem tem evidência de comércio ou revenda.
+  - Uma empresa com os dois fundamentos conta nos dois segmentos, uma vez em cada.
+  - Antes, trader e revenda ficavam fora de todos os segmentos.
+- **Radar Internacional.** A mesma empresa trazida por duas fontes conta uma vez no segmento: pelo cadastro aceito, pelo registro oficial ou, na falta deles, pelo site. É só contagem; nada é fundido.
+- **Limite por empresa.** A chave segue as regras de identidade do cadastro:
+  - com registro, país + tipo + número (CNPJ só com dígitos);
+  - sem registro, a razão social exata, única por país (resumo SHA-256).
+  - Nome normalizado e domínio não entram: "Alfa GmbH" e "Alfa AG" têm contadores próprios. Produto, commodity e segmento também não entram: o limite é da empresa.
+  - Antes, a razão social normalizada fundia os contadores de nomes parecidos.
+  - **Limitação:** se a empresa ganhar um registro depois, a chave muda e o contador do mês recomeça para essa empresa. O total mensal continua contando normalmente.
+- **Testes:** `tests/cobertura-papel-e-empresa.test.mjs`, com 3 testes. Suíte 655 + 2 + 37. `ui-rodada-cobertura` passou no Edge.
+
 ## 1. Quando a Brave complementa a pesquisa (regra única, por segmento)
 
 **Segmentos por família de produto** (`src/commodity-vocab.js`), nunca por país ou pelos pares testados:

@@ -28,7 +28,7 @@ import { readSite, verifyPages, hostOf } from "./site-verification.js";
 import { isWebExecutor, requireWebRegistration, webRegistrationStatus } from "./web-permissions.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { addCandidates } from "./rounds.js";
-import { roundCoverage } from "./rodada/coverage.js";
+import { roundCoverage, segmentRole } from "./rodada/coverage.js";
 
 export { VOCAB };
 export const PROVIDER = "brave";
@@ -104,7 +104,20 @@ export function roundScope(config, segment) {
   const where = o.municipalityCode ?? (o.municipality ? `${o.municipality}/${o.region ?? ""}` : typeof o.lat === "number" ? `${o.lat.toFixed(3)},${o.lon.toFixed(3)}` : o.label);
   return ["rodada", o.country, config.commodity?.code, config.commodity?.productId, where, `${config.radius?.value}${config.radius?.unit ?? "km"}`, segment].map(keyPart).join(":");
 }
-export const companyScope = (c) => ["empresa", c.country_code, c.registration_id ? `${c.registration_id_type}-${c.registration_id}` : normalizeName(c.legal_name)].map(keyPart).join(":");
+// Empresa: regras de identidade do cadastro (gatilho company_identifier): com registro, país + tipo + número (CNPJ só
+// com dígitos; demais exatos); sem registro, a razão social EXATA, única por país (UNIQUE tenant+país+razão social).
+// Nome normalizado não é identidade: "Alfa GmbH" e "Alfa AG" são empresas distintas, com contadores distintos. O site
+// não entra (domínio de grupo é compartilhado). Produto, commodity e segmento não entram: o limite é da empresa.
+export async function companyScope(c) {
+  const country = String(c.country_code ?? "").toUpperCase();
+  const type = String(c.registration_id_type ?? "").trim().toUpperCase();
+  if (c.registration_id && type) {
+    const id = country === "BR" && type === "CNPJ" ? String(c.registration_id).replace(/\D/g, "") : String(c.registration_id).trim();
+    return `empresa:${country}:${encodeURIComponent(type)}:${encodeURIComponent(id)}`;
+  }
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(c.legal_name ?? "").trim()));
+  return `empresa:${country}:razao:${[...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
 async function scopeUsed(env, scope, at) {
   if (env.WEB_BUDGET) return (await budgetSnapshot(env, { month: month(at), scope })).scopeUsed;
   return (await s(env, "SELECT used FROM provider_budget WHERE provider=? AND day=?", `${PROVIDER}:${scope}`, month(at)).first())?.used ?? 0;
@@ -243,7 +256,7 @@ const SOURCE_ROLES = { osm: ["processor"], cl_sag_lenaa: ["processor"], fr_regis
 export async function foreignSegments(env, x, country, hs6, p, at = now()) {
   const avail = sourcesFor(country.iso2, hs6).filter((z) => z.available);
   const runs = (await s(env, "SELECT source_label,note,query_text,recorded_at FROM foreign_search_sources WHERE search_id=?", x.id).all()).results;
-  const rows = (await s(env, "SELECT source,role,status,website,activity_code,activity_label,name,validated_at,import_statement,eori_status FROM discovery_candidates WHERE search_id=?", x.id).all()).results;
+  const rows = (await s(env, "SELECT source,external_id,role,status,website,activity_code,activity_label,name,validated_at,import_statement,eori_status,registry_id,registry_type,company_id FROM discovery_candidates WHERE search_id=?", x.id).all()).results;
   const out = [];
   for (const segment of segmentsFor(p.commodity)) {
     const srcs = avail.filter((z) => SOURCE_ROLES[z.key]?.includes(segment.role)).map((z) => {
@@ -252,13 +265,18 @@ export async function foreignSegments(env, x, country, hs6, p, at = now()) {
     });
     const pendingValidation = srcs.some((z) => z.key === "de_coffee_assoc") ? rows.filter((r) => r.source === "de_coffee_assoc" && r.status === "new" && !r.validated_at).length : 0;
     const pertinentRows = rows.filter((r) => r.status !== "dismissed" && r.website && r.role === segment.role && !(r.source === "de_coffee_assoc" && !r.validated_at) && (!segment.match || segment.match.test(`${r.activity_code ?? ""} ${r.activity_label ?? ""} ${r.name} ${r.source}:${r.role}`)));
+    // Mesma empresa trazida por duas fontes conta uma vez no segmento: identidade pelo cadastro aceito, pelo registro
+    // oficial da fonte ou, na falta deles, pelo site. É só contagem (nada é fundido): na dúvida, conta menos, o que
+    // nunca bloqueia a busca complementar por excesso.
+    const identity = (r) => (r.company_id ? `empresa:${r.company_id}` : r.registry_id ? `registro:${r.registry_type}:${r.registry_id}` : `site:${hostOf(r.website) ?? r.website}`);
+    const pertinentIds = new Set(pertinentRows.map(identity));
     const query = segmentQuery({ iso2: country.iso2, segment });
     const repeated = runs.find((r) => r.source_label === WEB_LABEL && !/^FALHA:/.test(r.note ?? "") && (r.query_text ?? "").includes(`${query.q} (`))?.recorded_at ?? null;
-    const gap = segmentGap({ label: segment.label, sources: srcs, pendingValidation, pertinent: pertinentRows.length, repeated });
+    const gap = segmentGap({ label: segment.label, sources: srcs, pendingValidation, pertinent: pertinentIds.size, repeated });
     out.push({
-      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentRows.length, query,
+      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentIds.size, query,
       // Comprovação é qualificação: aparece à parte e nunca conta como cobertura (achar fábrica de ração ≠ compra de milho).
-      evidence: { withOwnSignal: pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid").length, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
+      evidence: { withOwnSignal: new Set(pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid").map(identity)).size, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
       usedThisMonth: await scopeUsed(env, searchScope(x, segment.key), at), limit: SCOPE_LIMIT.segment,
     });
   }
@@ -421,7 +439,7 @@ export async function roundSegments(env, r, at = now()) {
   const ests = (await s(env, "SELECT est_key,state_json,result_json FROM round_establishments WHERE round_id=?", r.id).all()).results.map((e) => ({ est_key: e.est_key, state: JSON.parse(e.state_json), result: JSON.parse(e.result_json) }));
   const decisions = new Map((await s(env, "SELECT est_key,decision FROM round_decisions WHERE round_id=? AND superseded_at IS NULL", r.id).all()).results.map((d) => [d.est_key, d.decision]));
   const coverage = roundCoverage({
-    segments: Object.keys(r.config.commodity?.segments ?? {}), establishments: ests, decisions, lastRunAt: r.last_run_at, min: SEGMENT_MIN,
+    segments: Object.entries(r.config.commodity?.segments ?? {}).map(([key, g]) => ({ key, role: segmentRole(g) })), establishments: ests, decisions, lastRunAt: r.last_run_at, min: SEGMENT_MIN,
     candidates: (await s(env, "SELECT created_at,payload_json FROM round_candidates WHERE round_id=?", r.id).all()).results.map((c) => ({ created_at: c.created_at, payload: JSON.parse(c.payload_json) })),
   });
   const out = [];
@@ -435,7 +453,7 @@ export async function roundSegments(env, r, at = now()) {
     const query = roundSegmentQuery(r.config, g);
     const repeated = calls.find((c) => c.source_id === "brave-web" && c.outcome === "ok" && (c.note ?? "").startsWith(`${query.q} ·`))?.called_at ?? null;
     out.push({
-      key, role: "processor", label: g.label,
+      key, role: segmentRole(g) === "trader" ? "trader" : "processor", label: g.label,
       ...segmentGap({ label: g.label, sources: srcs, awaitingRun: cov.awaitingRun, pertinent: cov.pertinentCompanies, repeated }),
       sources: srcs, pertinent: cov.pertinentCompanies, coverage: cov, query,
       evidence: { withOwnSignal: cov.purchaseProof, note: "compra comprovada entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
@@ -449,7 +467,7 @@ export async function roundWebStatus(env, actor, id) {
   const at = now();
   return { budget: await budgetStatus(env, at), segments: await roundSegments(env, r, at), notice: STORAGE_NOTICE };
 }
-const roundSegmentRule = (r, key) => ({ role: "processor", match: null, label: r.config.commodity.segments[key].label });
+const roundSegmentRule = (r, key) => ({ role: segmentRole(r.config.commodity.segments[key]) === "trader" ? "trader" : "processor", match: null, label: r.config.commodity.segments[key].label });
 export async function roundWebSearch(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const r = await roundContext(env, actor, id);
@@ -537,7 +555,7 @@ export async function companyPublicProfiles(request, env, actor, rid, companyId,
   const query = profileQuery(c, name, commodities);
   const at = deps.now?.() ?? now();
   const res = await guardedSearch(env, deps, {
-    at, scope: companyScope(c), scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
+    at, scope: await companyScope(c), scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
     record: ({ ok, count }) => commit(env, [auditStatement(env, actor, rid, "web_search.public_profiles", "company", c.id, { ok, results: count ?? 0 })]),
   });
   const names = [...new Set([name, exactName({ legal_name: c.legal_name }), c.trade_name].filter(Boolean))];

@@ -4073,3 +4073,17 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - teste com data fixa dependia do relógio real (o registro agora usa o relógio injetado).
 - **`ui-smoke`:** a falha única de 23/10, na captura de tela, não se reproduziu em 8 execuções; causa não identificada.
 - Nenhuma consulta paga, publicação, contato ou alteração de produção.
+
+## 2026-10-24 — Revisão: papel por segmento e identidade do limite por empresa
+
+- **Divergências confirmadas na leitura do código, e corrigidas:**
+  - nas Rodadas, trader e revenda ficavam fora de todos os segmentos;
+  - no Radar Internacional, a mesma empresa por duas fontes contava duas vezes no segmento;
+  - a chave do limite por empresa usava a razão social normalizada, o que fundia empresas de nomes parecidos.
+- **O que já estava correto:** o limite por empresa não dependia de produto nem de segmento, e a reserva continua atômica e anterior à chamada.
+- **Correção:**
+  - papel exigido por segmento (`segment.role`): cada vínculo com fundamento próprio, e cada empresa uma vez em cada segmento;
+  - no Radar Internacional, identidade única por segmento (cadastro, registro ou site), só para contar;
+  - chave da empresa por país + tipo + número (CNPJ só com dígitos) ou pela razão social exata.
+- **Testes:** `tests/cobertura-papel-e-empresa.test.mjs` (3); suíte 655 + 2 + 37, 0 falhas; `ui-rodada-cobertura` no Edge.
+- Nenhuma consulta paga, publicação ou alteração de produção.

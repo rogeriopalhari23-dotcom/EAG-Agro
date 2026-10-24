@@ -20,7 +20,7 @@ const isDataHost = (h) => [...DATA_HOSTS].some((d) => h === d || h.endsWith(`.${
 export const BUCKETS = {
   rejected: "descartada na decisão da rodada",
   outside: "fora da área da rodada",
-  other_role: "trader ou revenda: outro papel, não cobre o segmento comprador",
+  other_role: "papel sem fundamento para este segmento (consumidor sem uso da commodity, ou trader/revenda sem evidência de comércio)",
   conflict: "conflito em revisão (restrição, situação cadastral ou dados divergentes)",
   pending_validation: "validação cadastral pendente (sem identificador, consulta adiada ou com falha): reexecutar ou conciliar",
   validation_inconclusive: "validação cadastral inconclusiva (identificador não encontrado ou sem fonte cadastral para o país)",
@@ -48,11 +48,26 @@ export function companySite(input) {
   return null;
 }
 
+// Papel do segmento: "trader" (importadores, traders, atacadistas, distribuidores, revenda) ou "consumer" (uso final ou
+// processamento). Na configuração da rodada, segment.role = "trader" | "distributor" | "importer" | "reseller"; sem
+// papel declarado, o segmento é de consumo. Cada vínculo exige fundamento próprio: no segmento de consumo, o uso da
+// commodity (indício ou prova); no de comércio, a evidência de comércio ou revenda. Uma empresa com os dois fundamentos
+// conta nos dois segmentos — uma vez em cada.
+const TRADER_ROLES = new Set(["trader", "distributor", "importer", "reseller", "wholesaler"]);
+export const segmentRole = (g) => (TRADER_ROLES.has(String(g?.role ?? "").toLowerCase()) ? "trader" : "consumer");
+const has = (x) => x && x.status && x.status !== "none";
+export function roleFits(role, result) {
+  const a = result.assessment ?? {};
+  if (role === "trader") return has(a.trade) || has(a.resale) || ["trader", "reseller", "possible_reseller"].includes(a.role);
+  // Consumo: trader ou revenda sem uso da commodity não conta; com uso sustentado, o vínculo de consumo vale.
+  return !(result.status === "separated" && !has(a.commodityUse));
+}
+
 // Classifica um estabelecimento consolidado para um segmento: "pertinent" ou o motivo de não contar.
-export function classifyForCoverage({ result, input, decision }) {
+export function classifyForCoverage({ result, input, decision, role = "consumer" }) {
   if (decision === "reject") return "rejected";
   if (result.status === "outside") return "outside";
-  if (result.status === "separated") return "other_role";
+  if (!roleFits(role, result)) return "other_role";
   if (result.status === "exception" && (result.reasons ?? []).some((r) => CONFLICT.test(r))) return "conflict";
   const lookup = result.lookup?.status;
   if (result.provisional || lookup === "deferred" || lookup === "failed") return "pending_validation";
@@ -64,7 +79,9 @@ export function classifyForCoverage({ result, input, decision }) {
 
 // candidates: linhas de round_candidates ({ created_at, payload }); establishments: linhas de round_establishments
 // ({ est_key, state: { input }, result }); decisions: Map est_key → decisão vigente; lastRunAt: última execução.
+// segments: chaves ou { key, role } (role: "consumer" | "trader").
 export function roundCoverage({ segments, candidates, establishments, decisions = new Map(), lastRunAt = null, min }) {
+  const segList = segments.map((g) => (typeof g === "string" ? { key: g, role: "consumer" } : g));
   // Segmentos de cada estabelecimento = os das candidatas brutas que entraram nele (pelas fontes) + o do resultado.
   const segOfRef = new Map();
   for (const c of candidates) for (const s of c.payload.sources ?? []) if (c.payload.hints?.segment) (segOfRef.get(srcRef(s)) ?? segOfRef.set(srcRef(s), new Set()).get(srcRef(s))).add(c.payload.hints.segment);
@@ -72,13 +89,14 @@ export function roundCoverage({ segments, candidates, establishments, decisions 
   const ests = establishments.map((e) => {
     const segs = new Set([e.result.segment].filter(Boolean));
     for (const s of e.state?.input?.sources ?? []) { seen.add(srcRef(s)); for (const g of segOfRef.get(srcRef(s)) ?? []) segs.add(g); }
-    return { ...e, segs, verdict: classifyForCoverage({ result: e.result, input: e.state?.input, decision: decisions.get(e.est_key) }) };
+    return { ...e, segs };
   });
   // Candidatas que entraram depois da última execução (ou rodada nunca executada) ainda não foram consolidadas.
   const waiting = candidates.filter((c) => (!lastRunAt || c.created_at > lastRunAt) && !(c.payload.sources ?? []).some((s) => seen.has(srcRef(s))));
   const out = {};
-  for (const key of segments) {
-    const mine = ests.filter((e) => e.segs.has(key));
+  for (const { key, role } of segList) {
+    // O veredito é por segmento: o papel exigido muda o que conta. Dentro do segmento, cada estabelecimento uma vez.
+    const mine = ests.filter((e) => e.segs.has(key)).map((e) => ({ ...e, verdict: classifyForCoverage({ result: e.result, input: e.state?.input, decision: decisions.get(e.est_key), role }) }));
     const counts = Object.fromEntries(Object.keys(BUCKETS).map((b) => [b, mine.filter((e) => e.verdict === b).length]));
     const pertinent = mine.filter((e) => e.verdict === "pertinent");
     const companies = new Set(pertinent.map((e) => e.state?.input?.root ?? e.est_key));
