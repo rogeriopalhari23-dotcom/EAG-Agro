@@ -115,8 +115,26 @@ Integração local, a partir da comparação de 23/10 (`COMPARACAO-GRATUITO-BRAV
   - sem registro, a razão social exata, única por país (resumo SHA-256).
   - Nome normalizado e domínio não entram: "Alfa GmbH" e "Alfa AG" têm contadores próprios. Produto, commodity e segmento também não entram: o limite é da empresa.
   - Antes, a razão social normalizada fundia os contadores de nomes parecidos.
-  - **Limitação:** se a empresa ganhar um registro depois, a chave muda e o contador do mês recomeça para essa empresa. O total mensal continua contando normalmente.
+  - A limitação desta revisão (o contador recomeçava quando a empresa ganhava registro) foi corrigida em seguida; ver abaixo.
 - **Testes:** `tests/cobertura-papel-e-empresa.test.mjs`, com 3 testes. Suíte 655 + 2 + 37. `ui-rodada-cobertura` passou no Edge.
+
+### Revisão de 24/10: empresa que recebe registro e precedência de identidade na cobertura
+
+- **Limite ao receber o registro oficial.**
+  - Uma empresa com registro tem como chave o registro. A razão social exata do mesmo cadastro vira identificação antiga vinculada a ele.
+  - O vínculo só nasce assim, pelo próprio cadastro (a mesma linha tem a razão social e o registro). Nome parecido, domínio compartilhado e grupo econômico não criam vínculo.
+  - O consumo da empresa é a soma do registro e das identificações vinculadas. A nova reserva vai só para o registro; o histórico da razão social fica onde estava. Nada é transferido, zerado ou contado duas vezes.
+  - No diário, o vínculo fica em `_vinculos` (`identificação antiga → registro`). É gravado na mesma escrita atômica da reserva, sob o mesmo bloqueio, e vale depois do reinício, mesmo que a empresa seja recriada com outra razão social e o mesmo registro.
+  - No D1, a reserva é um único lote atômico que soma as linhas da empresa antes de incrementar.
+  - **Conflito:** se a razão social já está vinculada a outro registro, a consulta é recusada com 409 `web_identity_conflict`, nada é reservado e a conciliação continua manual.
+  - O total mensal e os limites por busca, rodada e segmento não mudam.
+- **Cobertura do Radar Internacional: precedência de identidade.**
+  - A identidade vem do cadastro aceito ou do registro oficial. Linhas que compartilham uma dessas chaves são a mesma empresa.
+  - Empresas comprovadamente distintas contam separadas, mesmo com o site do grupo em comum.
+  - O site só identifica quando não há identidade forte. Linha só com site compartilhado conta uma vez por site e nunca soma a uma empresa já identificada naquele site. As demais linhas ficam como `ambiguous`, com `identityNote` explicando que não contam como empresas a mais até a conciliação.
+  - Ambiguidade não declara cobertura. Nada é fundido: unidades, papéis, comprovação de compra e decisores continuam por candidata e por commodity.
+  - O aviso aparece na linha do segmento na tela do Radar.
+- **Testes:** `tests/identidade-consumo-e-cobertura.test.mjs`, com 3 testes pelas rotas públicas e diário temporário. Os três falham no código anterior. Cobrem empresa que recebe o registro com só o saldo restante, histórico nas duas identificações, reinício, chamadas simultâneas, conflito, empresas distintas no site do grupo, a mesma empresa em duas fontes e site compartilhado sem identidade.
 
 ## 1. Quando a Brave complementa a pesquisa (regra única, por segmento)
 

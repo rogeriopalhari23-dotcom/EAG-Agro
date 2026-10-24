@@ -4087,3 +4087,15 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - chave da empresa por país + tipo + número (CNPJ só com dígitos) ou pela razão social exata.
 - **Testes:** `tests/cobertura-papel-e-empresa.test.mjs` (3); suíte 655 + 2 + 37, 0 falhas; `ui-rodada-cobertura` no Edge.
 - Nenhuma consulta paga, publicação ou alteração de produção.
+
+## 2026-10-24 — Revisão: empresa que recebe registro e precedência de identidade na cobertura
+
+- **Falhas reproduzidas pelas rotas públicas no código anterior (2f392be):**
+  - empresa sem registro usava 2 de 3 consultas, recebia o registro oficial e ganhava cota nova (200 onde deveria ser 429 `web_search_scope_limit`);
+  - no Radar Internacional, a mesma empresa por uma fonte com registro e outra só com site contava duas vezes no segmento, e linhas só com site compartilhado não ficavam marcadas como ambíguas.
+- **Correção:**
+  - consumo da empresa = registro + identificações antigas vinculadas pelo próprio cadastro; reserva só no registro; vínculo `_vinculos` gravado atomicamente no diário e persistente após reinício; no D1, soma e incremento num lote atômico;
+  - identificação já vinculada a outro registro: 409 `web_identity_conflict`, nada reservado;
+  - cobertura: identidade forte (cadastro, registro) precede o site; site compartilhado sem identidade conta no máximo uma vez e o restante fica `ambiguous`, com aviso na linha do segmento; nada é fundido.
+- **Testes:** `tests/identidade-consumo-e-cobertura.test.mjs` (3, diário em arquivo temporário; falham no código anterior); suíte 658 + 2 + 37, 0 falhas; `ui-smoke` no Edge.
+- O diário real não foi lido nem alterado. Nenhuma consulta paga, publicação, contato ou alteração de produção.

@@ -60,12 +60,13 @@ async function bump(env, provider, day, limit) {
 }
 // Reserva atômica ANTES da chamada: primeiro o limite do contexto, depois o mensal; se o mensal recusar, devolve o do
 // contexto. Pedidos simultâneos e retentativas passam pela mesma reserva (cada tentativa consome uma unidade).
-export async function reserve(env, { at, scope, scopeLimit }) {
+// aliases: identificações anteriores da MESMA empresa (confirmadas pelo cadastro); o limite vale para a soma do grupo.
+export async function reserve(env, { at, scope, scopeLimit, aliases = [] }) {
   const m = month(at);
   if (env.WEB_BUDGET) {
     let r;
     try {
-      r = await env.WEB_BUDGET.reserve({ month: m, scope, scopeLimit, cap: monthlyCap(env) });
+      r = await env.WEB_BUDGET.reserve({ month: m, scope, scopeLimit, aliases, cap: monthlyCap(env) });
     } catch (e) {
       // Diário ausente, corrompido, bloqueado ou sem gravação: nada é consultado e nada é zerado.
       fail(503, "web_budget_unavailable", `Diário de consumo indisponível (${e.code ?? "erro"}): nenhuma consulta foi feita. Confira o arquivo de consumo antes de continuar.`);
@@ -77,7 +78,16 @@ export async function reserve(env, { at, scope, scopeLimit }) {
     ]);
     return { ok: true };
   }
-  if (scope && !(await bump(env, `${PROVIDER}:${scope}`, m, scopeLimit))) return { ok: false, reason: "scope" };
+  if (scope && aliases.length) {
+    // Sem diário (D1): o grupo vem do cadastro atual (que tem as duas identificações). Reserva atômica numa instrução:
+    // incrementa o contexto canônico só se a soma do grupo couber no limite.
+    const others = aliases.filter((a) => a !== scope).map((a) => `${PROVIDER}:${a}`);
+    const [, upd] = await env.DB.batch([
+      s(env, "INSERT OR IGNORE INTO provider_budget(provider,day,used) VALUES (?,?,0)", `${PROVIDER}:${scope}`, m),
+      s(env, `UPDATE provider_budget SET used=used+1 WHERE provider=? AND day=? AND used + (SELECT COALESCE(SUM(used),0) FROM provider_budget WHERE day=? AND provider IN (${others.map(() => "?").join(",")})) < ?`, `${PROVIDER}:${scope}`, m, m, ...others, scopeLimit),
+    ]);
+    if (upd.meta.changes !== 1) return { ok: false, reason: "scope" };
+  } else if (scope && !(await bump(env, `${PROVIDER}:${scope}`, m, scopeLimit))) return { ok: false, reason: "scope" };
   if (await bump(env, PROVIDER, m, monthlyCap(env))) return { ok: true };
   if (scope) await env.DB.batch([s(env, "UPDATE provider_budget SET used=used-1 WHERE provider=? AND day=? AND used>0", `${PROVIDER}:${scope}`, m)]);
   return { ok: false, reason: "monthly" };
@@ -108,15 +118,25 @@ export function roundScope(config, segment) {
 // com dígitos; demais exatos); sem registro, a razão social EXATA, única por país (UNIQUE tenant+país+razão social).
 // Nome normalizado não é identidade: "Alfa GmbH" e "Alfa AG" são empresas distintas, com contadores distintos. O site
 // não entra (domínio de grupo é compartilhado). Produto, commodity e segmento não entram: o limite é da empresa.
-export async function companyScope(c) {
+const nameScope = async (country, legalName) => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(legalName ?? "").trim()));
+  return `empresa:${country}:razao:${[...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+};
+// Identidade da empresa no controle de consumo: { scope, aliases }. Com registro, o registro é o contexto e a razão
+// social exata do MESMO cadastro é identificação anterior confirmada (aliases): o consumo feito antes do registro
+// continua contando, sem nova cota. Sem registro, só a razão social. Nada por nome parecido, domínio ou grupo.
+export async function companyIdentity(c) {
   const country = String(c.country_code ?? "").toUpperCase();
   const type = String(c.registration_id_type ?? "").trim().toUpperCase();
+  const byName = await nameScope(country, c.legal_name);
   if (c.registration_id && type) {
     const id = country === "BR" && type === "CNPJ" ? String(c.registration_id).replace(/\D/g, "") : String(c.registration_id).trim();
-    return `empresa:${country}:${encodeURIComponent(type)}:${encodeURIComponent(id)}`;
+    return { scope: `empresa:${country}:${encodeURIComponent(type)}:${encodeURIComponent(id)}`, aliases: [byName] };
   }
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(c.legal_name ?? "").trim()));
-  return `empresa:${country}:razao:${[...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return { scope: byName, aliases: [] };
+}
+export async function companyScope(c) {
+  return (await companyIdentity(c)).scope;
 }
 async function scopeUsed(env, scope, at) {
   if (env.WEB_BUDGET) return (await budgetSnapshot(env, { month: month(at), scope })).scopeUsed;
@@ -159,10 +179,12 @@ export function discoveryQuery({ iso2, commodity, role }) {
 
 // ---------- chamada comum ----------
 const SEARCH_HOSTS = /(^|\.)(brave\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com|yandex\.[a-z]+|linkedin\.com|facebook\.com|instagram\.com)$/;
-async function guardedSearch(env, deps, { at, scope, scopeLimit, params, record }) {
+async function guardedSearch(env, deps, { at, scope, scopeLimit, aliases = [], params, record }) {
   const key = executorKey(env);
   if (!key) fail(503, "web_search_not_configured", NOT_CONFIGURED);
-  const r = await reserve(env, { at, scope, scopeLimit });
+  const r = await reserve(env, { at, scope, scopeLimit, aliases });
+  if (!r.ok && r.reason === "identity_conflict")
+    fail(409, "web_identity_conflict", "A identificação anterior desta empresa já está vinculada a outra empresa no controle de consumo: concilie as identidades antes de consultar. Nada foi consultado.");
   if (!r.ok)
     fail(429, r.reason === "scope" ? "web_search_scope_limit" : "web_search_budget_exhausted",
       r.reason === "scope" ? `Limite de consultas web deste contexto no mês atingido (${scopeLimit}).` : `Orçamento mensal da busca web esgotado (${monthlyCap(env)} consultas). Nada foi consultado.`,
@@ -224,6 +246,46 @@ export async function resolveIdentity(env, tenant, iso2, v) {
   return { decision: "new", candidates: [] };
 }
 // Pronta = nada a decidir; senão, motivos para revisão humana. Site sem resposta não entra (tentar depois).
+// Identidades distintas entre candidatas de um segmento, sem fundir registros. Precedência: cadastro aceito
+// (company_id) e registro oficial (tipo + número) identificam; o site só agrupa quem não tem identificador.
+//  - candidatas com o mesmo cadastro ou o mesmo registro são uma empresa (mesmo em sites diferentes);
+//  - empresas com cadastros ou registros distintos contam separadas, mesmo com o site do grupo em comum;
+//  - candidata só com site: se o site já é de uma empresa identificada, pode ser ela ou outra do grupo → AMBÍGUA, não
+//    conta a mais; se ninguém identificado usa o site, as candidatas desse site contam UMA empresa (o mínimo provado) e
+//    as demais ficam ambíguas.
+// confirmed = mínimo de empresas distintas comprovado; a cobertura usa só ele (nunca uma identidade presumida).
+export function coverageIdentities(rows) {
+  const parent = new Map();
+  const find = (k) => { while (parent.get(k) !== k) k = parent.get(k); return k; };
+  const add = (k) => { if (!parent.has(k)) parent.set(k, k); };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(rb, ra); };
+  const strongKeys = (r) => [r.company_id ? `empresa:${r.company_id}` : null, r.registry_id ? `registro:${String(r.registry_type ?? "").toUpperCase()}:${r.registry_id}` : null].filter(Boolean);
+  const hostsOfIdentified = new Map();
+  for (const r of rows) {
+    const keys = strongKeys(r);
+    if (!keys.length) continue;
+    keys.forEach(add);
+    for (const k of keys.slice(1)) union(keys[0], k);
+  }
+  for (const r of rows) {
+    const keys = strongKeys(r);
+    const h = hostOf(r.website ?? "");
+    if (keys.length && h) hostsOfIdentified.set(h, true);
+  }
+  const strong = new Set([...parent.keys()].map(find));
+  let weakHosts = 0, ambiguous = 0;
+  const weakByHost = new Map();
+  for (const r of rows) {
+    if (strongKeys(r).length) continue;
+    const h = hostOf(r.website ?? "") ?? r.website;
+    weakByHost.set(h, (weakByHost.get(h) ?? 0) + 1);
+  }
+  for (const [h, n] of weakByHost) {
+    if (hostsOfIdentified.has(h)) ambiguous += n;
+    else { weakHosts += 1; ambiguous += n - 1; }
+  }
+  return { confirmed: strong.size + weakHosts, ambiguous };
+}
 export function readiness(v, identity) {
   if (!v.reach) return { status: "unreachable", reasons: ["site sem resposta ou sem texto (falha não é ausência; tente de novo depois)"] };
   const reasons = [];
@@ -265,18 +327,17 @@ export async function foreignSegments(env, x, country, hs6, p, at = now()) {
     });
     const pendingValidation = srcs.some((z) => z.key === "de_coffee_assoc") ? rows.filter((r) => r.source === "de_coffee_assoc" && r.status === "new" && !r.validated_at).length : 0;
     const pertinentRows = rows.filter((r) => r.status !== "dismissed" && r.website && r.role === segment.role && !(r.source === "de_coffee_assoc" && !r.validated_at) && (!segment.match || segment.match.test(`${r.activity_code ?? ""} ${r.activity_label ?? ""} ${r.name} ${r.source}:${r.role}`)));
-    // Mesma empresa trazida por duas fontes conta uma vez no segmento: identidade pelo cadastro aceito, pelo registro
-    // oficial da fonte ou, na falta deles, pelo site. É só contagem (nada é fundido): na dúvida, conta menos, o que
-    // nunca bloqueia a busca complementar por excesso.
-    const identity = (r) => (r.company_id ? `empresa:${r.company_id}` : r.registry_id ? `registro:${r.registry_type}:${r.registry_id}` : `site:${hostOf(r.website) ?? r.website}`);
-    const pertinentIds = new Set(pertinentRows.map(identity));
+    // Identidades distintas no segmento (só contagem; nada é fundido): ver coverageIdentities.
+    const ids = coverageIdentities(pertinentRows);
+    const pertinentIds = { size: ids.confirmed };
+    const withSignal = coverageIdentities(pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid")).confirmed;
     const query = segmentQuery({ iso2: country.iso2, segment });
     const repeated = runs.find((r) => r.source_label === WEB_LABEL && !/^FALHA:/.test(r.note ?? "") && (r.query_text ?? "").includes(`${query.q} (`))?.recorded_at ?? null;
     const gap = segmentGap({ label: segment.label, sources: srcs, pendingValidation, pertinent: pertinentIds.size, repeated });
     out.push({
-      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentIds.size, query,
+      key: segment.key, role: segment.role, label: segment.label, ...gap, sources: srcs, pertinent: pertinentIds.size, ambiguous: ids.ambiguous, identityNote: ids.ambiguous ? `${ids.ambiguous} candidata(s) só com site compartilhado e sem identificador: não contam como empresas a mais (conciliar para contar)` : null, query,
       // Comprovação é qualificação: aparece à parte e nunca conta como cobertura (achar fábrica de ração ≠ compra de milho).
-      evidence: { withOwnSignal: new Set(pertinentRows.filter((r) => r.import_statement || r.eori_status === "valid").map(identity)).size, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
+      evidence: { withOwnSignal: withSignal, note: "sinal próprio de compra ou importação entre as pertinentes; comprovar compra é etapa de qualificação, não de descoberta" },
       usedThisMonth: await scopeUsed(env, searchScope(x, segment.key), at), limit: SCOPE_LIMIT.segment,
     });
   }
@@ -555,7 +616,7 @@ export async function companyPublicProfiles(request, env, actor, rid, companyId,
   const query = profileQuery(c, name, commodities);
   const at = deps.now?.() ?? now();
   const res = await guardedSearch(env, deps, {
-    at, scope: await companyScope(c), scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
+    at, ...(await companyIdentity(c)), scopeLimit: SCOPE_LIMIT.company, params: { q: query.q, country: query.country, searchLang: query.lang, count: 10 },
     record: ({ ok, count }) => commit(env, [auditStatement(env, actor, rid, "web_search.public_profiles", "company", c.id, { ok, results: count ?? 0 })]),
   });
   const names = [...new Set([name, exactName({ legal_name: c.legal_name }), c.trade_name].filter(Boolean))];

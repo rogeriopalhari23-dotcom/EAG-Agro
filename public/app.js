@@ -4029,7 +4029,7 @@ function segmentRows(st, run) {
     el(
       "div",
       { class: "toolbar" },
-      text("small", `${g.label}: ${g.allowed ? `lacuna — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas deste segmento no mês)${g.evidence ? ` · ${g.evidence.withOwnSignal} com sinal próprio de compra/importação (${g.evidence.note})` : ""}`),
+      text("small", `${g.label}: ${g.allowed ? `lacuna — ${g.basis}` : g.reason} (${g.usedThisMonth}/${g.limit} consultas deste segmento no mês)${g.evidence ? ` · ${g.evidence.withOwnSignal} com sinal próprio de compra/importação (${g.evidence.note})` : ""}${g.identityNote ? ` · ${g.identityNote}` : ""}`),
       g.coverage ? coverageDetails(g.coverage) : null,
       g.allowed && st.budget.configured ? button(`Buscar na web: “${g.query.q}”`, () => run(g)) : null,
     ),
