@@ -1004,7 +1004,7 @@
       "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs; tests/identidade-consumo-e-cobertura.test.mjs; tests/ui-radar-identidade.mjs",
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Pendências externas, fora do escopo técnico testado: direito de armazenamento do plano Brave não confirmado (inclusive do domínio), cadastro web bloqueado por padrão no modo real; orçamento entre máquinas sem coordenação; avaliação comercial real.",
-      "next": "Papel comercial (consumidor/processador, importador, trader, distribuidor) no fluxo inteiro implementado em 27/10 (PAPEL-COMERCIAL-20261027.md). Próximas: extrair canais fora da Alemanha, identificar responsáveis por compras com fonte, conciliar as unidades do SIPEAGRO em exceção e obter lista do MAPA mais nova que 21/07/2026. Pendentes externos: direito de armazenamento da Brave e orçamento entre máquinas."
+      "next": "Canais corporativos publicados (regra única, dois mercados) implementados em 27/10 (CANAIS-PUBLICADOS-20261027.md), com migração 0052 só local. Próximas: identificar responsáveis por compras com fonte (busca de decisores), conciliar as unidades do SIPEAGRO em exceção e obter lista do MAPA mais nova que 21/07/2026. Pendentes externos: direito de armazenamento da Brave e orçamento entre máquinas."
     }
   ]
 }

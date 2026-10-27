@@ -208,7 +208,7 @@ Rodada pelo fluxo real isolado, commit `01ba7b0`, sem chave da Brave, com a Rece
 
 **Próximas prioridades registradas** (não implementadas agora):
 - separar importadores, traders e distribuidores, inclusive no diretório alemão (feito em 27/10: PAPEL-COMERCIAL-20261027.md);
-- extrair canais fora da Alemanha (avisos legais de outros países);
+- extrair canais fora da Alemanha (avisos legais de outros países) (feito em 27/10: CANAIS-PUBLICADOS-20261027.md);
 - identificar os responsáveis por compras com fonte;
 - conciliar as 63 unidades em exceção, que hoje dependem de pessoa;
 - obter versão da lista mais nova que 21/07/2026.

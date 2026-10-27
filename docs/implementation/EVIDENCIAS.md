@@ -4206,3 +4206,26 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - 285 = 277 unidades com origem na importação do SIPEAGRO (base da conciliação) + 8 estabelecimentos só do mapa (9 objetos);
   - linhas brutas do SIPEAGRO: 600, não 420. Divergência comprovada pelo log preservado e corrigida no relatório de 24/10.
 - Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato.
+
+## 2026-10-27 — Canais corporativos publicados fora da Alemanha (regra única, dois mercados)
+
+- **Implementação:**
+  - regra única de extração (`src/channel-extraction.js`) sobre o leitor seguro do site, com robots.txt;
+  - gravação por empresa com tipo, finalidade, fonte e data (`src/company-channels.js`, migração 0052);
+  - leitura automática na etapa de evidências do motor, nos dois mercados e nas empresas reaproveitadas;
+  - tela com situação e fonte;
+  - textos de interface em português ("aviso legal", cargos traduzidos na exibição).
+  - Canais registrados preservados, com divergência visível. Site do grupo não atribuído.
+  - Nada enviado, validado ou preenchido.
+- **Testes simulados:**
+  - `tests/canais-publicados.test.mjs` (5);
+  - asserções novas em `tests/prospeccao.test.mjs` e `tests/people.test.mjs`;
+  - suíte completa com a ponte 671 + 2 + 37, 0 falhas;
+  - `ui-canais`, `ui-papel-comercial` e `ui-smoke` no Edge, em 1440 e 390 px.
+- **Real, critério fixado antes** (Itália 2, Espanha 2, Chile 0 sem site oficial utilizável, Alemanha 1 de regressão):
+  - 21 requisições só às empresas da amostra;
+  - antes, nenhum canal nos 4 de fora da Alemanha; depois, canal em 3 (página de contato; e-mail e página; e-mail, telefone, formulário e página) e 1 com consulta incompleta (HTTP 403);
+  - nenhum canal de compras publicado;
+  - Alemanha sem perda em relação ao aviso legal.
+  - Três defeitos achados na 1ª leitura foram corrigidos com teste. Detalhe anônimo em `revisao-2026-10-22/CANAIS-PUBLICADOS-20261027.md`.
+- Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato.

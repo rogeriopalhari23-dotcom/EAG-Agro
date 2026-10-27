@@ -116,6 +116,17 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
 - Papel não é prova de compra nem de importação do Brasil, e não muda prioridade, ICP, ficha ou envio.
 - Migração 0051 a aplicar antes da publicação, quando houver decisão de publicar.
 
+## Canais publicados no site oficial (desde 2026-10-27)
+
+- **O que é lido:** o motor lê, nos dois mercados, os canais publicados no site oficial da empresa: e-mail do próprio domínio, telefone visível, página e formulário de contato. Grava a finalidade (geral, compras, comercial ou não comercial), a fonte e a data.
+- **Rotas:**
+  - `GET /api/companies/:id/channels`;
+  - `POST /api/companies/:id/channels/research`;
+  - `POST /api/channels/research-batch`.
+- **Prazo:** a leitura vale 90 dias; quando falha, 7 dias. Reexecutar não consulta de novo.
+- **Limites:** canal publicado não é validado para envio nem identifica o decisor. Canais registrados não são substituídos, e o site compartilhado entre empresas cadastradas fica para revisão.
+- **Migração 0052:** aplicar antes da publicação, quando houver decisão de publicar.
+
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
 Endereço workers.dev atrás do Access; fila nova com DLQ. Ordem (cada passo com autorização de Rogério; nada disso foi criado ainda):
