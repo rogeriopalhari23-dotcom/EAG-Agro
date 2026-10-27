@@ -14,6 +14,7 @@ import { ensureForeignCompany } from "./foreign-companies.js";
 import { canHaveFicha, contactTargetFlag } from "./profiles.js";
 import { validationLinks } from "./discovery.js";
 import { companyRoles } from "./company-roles.js";
+import { channelsView } from "./company-channels.js";
 import { ROLES, matchesRoleFilter } from "./commercial-roles.js";
 
 const SIZE_LABEL = { micro: "Micro", small: "Pequena", medium: "Média", medium_plus: "Média-mais", giant: "Grande / grupo" };
@@ -287,6 +288,8 @@ async function companyCard(env, actor, x, row, productId) {
     },
     importEvidence: proof, indications,
     commercialRoles: roles,
+    // Canais publicados no site oficial (src/company-channels.js): finalidade, fonte e situação; não validados para envio.
+    publishedChannels: await channelsView(env, actor.tenant_id, row.id),
     profile: profile ? { class: profile.profile_class, label: PROFILE_LABEL[profile.profile_class], icpStatus: profile.icp_status, icpLabel: ICP_LABEL[profile.icp_status] } : null,
     contacts, ficha: { ok: ficha.ok, reason: ficha.reason ?? ficha.note ?? null, needsIndividualApproval: true },
     pending,

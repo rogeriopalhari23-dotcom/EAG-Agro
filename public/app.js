@@ -1716,6 +1716,7 @@ async function companyNode(id, offset = 0, inDrawer = false) {
   node.dataset.step = String(COMPANY_STEP[c.pipeline_status] ?? 1);
   state.ctxCompany = { id, name: c.trade_name || c.legal_name };
   if (!inDrawer) node.append(button("Voltar às empresas", () => navigate("Empresas")));
+  node.append(details("Canais publicados da empresa", channelsPanel(id)));
   node.append(details("Pessoas de compras", peoplePanel(id)));
   for (const d of data.demands) {
     const scoreBox = el("div", {});
@@ -3670,7 +3671,7 @@ function companyResult(c) {
   // Resumo compacto: quem é, por que pode comprar, porte (com incerteza), contato, etapa, pendência e próxima ação.
   const why = c.activity ? c.activity.text : c.profile ? c.profile.label : "atividade não registrada";
   const size = c.size ? `${c.size.label} (${c.size.basis})` : "porte desconhecido";
-  const contact = contacts.length ? `${contacts.length} contato(s) com fonte${contacts.some((k) => k.emailValidation === "valid") ? ", e-mail validado" : ", e-mail a validar"}` : "sem contato com fonte";
+  const contact = contacts.length ? `${contacts.length} contato(s) com fonte${contacts.some((k) => k.emailValidation === "valid") ? ", e-mail validado" : ", e-mail a validar"}` : c.publishedChannels ? c.publishedChannels.status.label : "canais ainda não pesquisados";
   const nextStep = c.pending[0] || (c.ficha.ok ? "Preparar ficha (envio só após aprovação individual)." : c.ficha.reason);
   const secondary = [
     writable() && state.searchId && c.triage
@@ -3713,7 +3714,7 @@ function companyResult(c) {
       "div",
       {},
       text("strong", c.name),
-      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles)),
+      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles), ...channelTags(c.publishedChannels)),
       text("small", `${why} · ${size} · ${contact}`),
       text("small", `Próximo passo: ${nextStep}`),
     ),
@@ -3729,6 +3730,7 @@ function companyResult(c) {
         text("small", `Porte: ${c.size ? `${c.size.label} — ${c.size.basis}, ${c.size.reference} (fonte: ${c.size.source || "sem fonte"})` : "desconhecido — pendência pesquisável"} · Atividade: ${c.activity ? `${c.activity.text} (fonte: ${c.activity.source})` : "não registrada"} · Perfil: ${c.profile ? `${c.profile.label}, ${c.profile.icpLabel}` : "não registrado"}`),
         c.website ? el("small", {}, "Site: ", el("a", { href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website)) : text("small", "Site: não registrado"),
         roleDetails(c.commercialRoles),
+        c.publishedChannels ? details("Canais publicados da empresa", channelsBlock(c.publishedChannels, c.id)) : null,
         c.importEvidence.length
           ? el("div", {}, text("small", "Evidência de importação/compra (da própria empresa):"), el("ul", {}, ...c.importEvidence.map(evidenceLine)))
           : c.indications.length
@@ -3747,6 +3749,46 @@ function companyResult(c) {
 
 // Pessoas de compras (dois radares): fontes permitidas (Impressum, QSA), pesquisa assistida e registro manual com fonte.
 // Carrega sob demanda; a pesquisa só consulta fontes quando a pessoa pede e reaproveita o que ainda está no prazo.
+// Canais publicados no site oficial (src/company-channels.js): situação em uma etiqueta e, recolhido, cada canal com
+// finalidade, estado e fonte. Leitura incompleta nunca aparece como "sem contato".
+const CHANNEL_TAG = { purchasing: "tag ok", general: "tag ok", none_found: "tag warn", incomplete: "tag warn", not_researched: "tag" };
+function channelTags(v) {
+  if (!v) return [];
+  return [text("span", v.status.label, CHANNEL_TAG[v.status.state] ?? "tag"), v.status.person ? text("span", v.status.personLabel, "tag") : null, v.divergences?.length ? text("span", "divergência entre canal registrado e site", "tag warn") : null];
+}
+function channelsBlock(v, companyId) {
+  const ORDER = { purchasing: 0, sales: 1, general: 2, unknown: 3 };
+  const commercial = v.channels.filter((c) => c.status === "published" && c.commercial).sort((a, b) => (ORDER[a.purpose] ?? 4) - (ORDER[b.purpose] ?? 4));
+  const other = v.channels.filter((c) => c.status === "published" && !c.commercial);
+  const missing = v.channels.filter((c) => c.status === "missing");
+  const line = (c) => el("li", {}, `${c.kindLabel}: ${c.value} — ${c.purposeLabel}; ${c.statusLabel}${c.checkedAt ? ` (verificado em ${c.checkedAt.slice(0, 10)})` : ""} `, el("a", { href: c.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte"), text("small", ` · ${c.basis}`, "muted"));
+  return el(
+    "div",
+    { class: "rows" },
+    el("div", { class: "tags" }, ...channelTags(v)),
+    v.research ? text("small", `Leitura do site ${v.research.site ?? ""}: ${v.research.label}${v.research.note ? ` — ${v.research.note}` : ""} (${v.research.checkedAt.slice(0, 10)}; nova leitura a partir de ${v.research.refreshAfter.slice(0, 10)})`) : text("small", "Canais ainda não pesquisados nesta empresa."),
+    v.pending ? text("small", `Pendência: ${v.pending}`) : null,
+    commercial.length ? el("div", {}, text("small", "Canais comerciais publicados:"), el("ul", {}, ...commercial.map(line))) : null,
+    v.registered.length ? el("div", {}, text("small", "Canais registrados na empresa (revisados; não são substituídos pela leitura):"), el("ul", {}, ...v.registered.map((r) => el("li", {}, `${r.email} — e-mail ${r.emailValidation === "valid" ? "validado" : "não validado"} `, r.sourceUrl ? el("a", { href: r.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))) : null,
+    v.divergences.length ? el("div", {}, text("small", "Para conferir:"), el("ul", {}, ...v.divergences.map((d) => el("li", {}, d.text)))) : null,
+    other.length ? details(`Canais não comerciais (${other.length}): imprensa, recrutamento, privacidade, suporte, financeiro ou técnico`, el("ul", {}, ...other.map(line))) : null,
+    missing.length ? details(`Não encontrados na última leitura (${missing.length})`, el("ul", {}, ...missing.map(line))) : null,
+    v.excluded.otherEntity || v.excluded.personal ? text("small", `Desconsiderados: ${v.excluded.otherEntity} de outra entidade (outro domínio) · ${v.excluded.personal} com nome de pessoa (não é canal da empresa).`, "muted") : null,
+    text("small", v.notice, "muted"),
+    writable() && companyId
+      ? button("Ler os canais do site agora", async () => {
+          const r = await api(`/api/companies/${companyId}/channels/research`, "POST", {});
+          notice(r.reused ? "Leitura ainda válida: nada foi consultado de novo." : `Leitura concluída: ${r.added} canal(is) novo(s), ${r.updated} atualizado(s).`);
+        })
+      : null,
+  );
+}
+function channelsPanel(companyId) {
+  const box = el("div", {}, text("small", "Carregando…"));
+  api(`/api/companies/${companyId}/channels`).then((v) => box.replaceChildren(channelsBlock(v, companyId))).catch((e) => box.replaceChildren(text("small", `Canais indisponíveis: ${e.message}`)));
+  return box;
+}
+
 function peoplePanel(companyId) {
   const box = el("div", {}, text("small", "Carregando…"));
   const load = async () => {
@@ -3829,7 +3871,7 @@ function peoplePanel(companyId) {
       details("Pesquisa assistida (você abre e registra o que confirmar)", el("ul", {}, ...v.assisted.map((l) => el("li", {}, el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label))))),
       writable() ? publicProfilesBlock(companyId, load) : null,
       writable() ? details("Registrar pessoa encontrada (com fonte)", personForm(companyId, load)) : null,
-      writable() ? details("Registrar canal geral publicado (info@, kontakt@)", channelForm(companyId, load)) : null,
+      writable() ? details("Registrar canal geral publicado (ex.: info@, contato@)", channelForm(companyId, load)) : null,
     );
   };
   load().catch((e) => box.replaceChildren(text("small", e.message)));
@@ -3961,7 +4003,7 @@ function roleDetails(r) {
       "div",
       { class: "rows" },
       ...(r.roles ?? []).map((x) =>
-        el("div", {}, text("small", `${x.label} — ${x.stateLabel}:`), el("ul", {}, ...x.basis.map((b) => el("li", {}, `${b.negates ? "contradiz: " : ""}${b.source ?? "fonte"}${b.date ? ` (${b.date})` : ""}${b.quote ? `: "${b.quote}"` : ""} `, b.url ? el("a", { href: b.url, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))),
+        el("div", {}, text("small", `${x.label} — ${x.stateLabel}:`), el("ul", {}, ...x.basis.map((b) => el("li", {}, `${b.negates ? "contradiz: " : ""}${b.source ?? "fonte"}${b.date ? ` (${b.date})` : ""}${b.quote ? ` — trecho original da fonte: "${b.quote}"` : ""} `, b.url ? el("a", { href: b.url, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))),
       ),
       (r.review ?? []).length ? text("small", `A revisar: ${r.review.map((x) => x.reason).join("; ")}.`) : null,
       (r.otherCommodity ?? []).length ? text("small", `Em outra commodity (não conta aqui): ${r.otherCommodity.map((x) => `${x.label} (${x.commodity})`).join(", ")}.`) : null,

@@ -248,7 +248,7 @@ export async function reachDiscovery(request, env, actor, rid, deps = {}) {
       const d = r.ok ? await r.json() : null;
       return { status: r.status, items: d?.qsa?.length ?? null };
     }),
-    await probe("Impressum (site de empresa alemã)", async () => {
+    await probe("Aviso legal (site de empresa alemã)", async () => {
       const r = await f("https://www.24grad.net/impressum/", { headers: { "User-Agent": "EAG-Compass/0.3 (+uso interno EAG Agro)", Accept: "text/html" }, signal: AbortSignal.timeout(30000) });
       const h = r.ok ? await r.text() : "";
       return { status: r.status, items: /vertreten durch/i.test(h) ? 1 : 0 };

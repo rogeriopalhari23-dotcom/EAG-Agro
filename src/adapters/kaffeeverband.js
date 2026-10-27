@@ -110,9 +110,9 @@ export function classifyCoffeeProfile(name, text) {
   // predomínio de vocabulário de serviço) e sem torra própria no texto. Nome de prestador sozinho vai para triagem.
   const providerByText = providerSelf ?? (providerScore >= 2 && providerScore > tradeScore && !roastSelfText ? RE.providerWords.exec(text) : null);
   RE.providerWords.lastIndex = 0;
-  if (providerByText && !roastSelfText) return { ...base, role: "non_buyer", reason: `texto descreve prestador (${providerByText[0]}), não comprador de café verde` };
+  if (providerByText && !roastSelfText) return { ...base, role: "non_buyer", reason: "texto descreve prestador de serviço (logística, armazenagem, máquinas ou consultoria; resumo traduzido do alemão), não comprador de café verde" };
   const nameHint = !namedRoastery && !roastSelfText ? RE.providerName.exec(name) : null;
-  if (nameHint) return { ...base, role: "unclassified", reason: `nome sugere prestador (${nameHint[0]}), mas o texto não mostra atividade incompatível — triagem manual` };
+  if (nameHint) return { ...base, role: "unclassified", reason: "nome sugere prestador de serviço, mas o texto não mostra atividade incompatível — triagem manual" };
   if (roastAny && !supplier && !(RE.trader.test(all) && tradeScore >= 3 && !roastStrong)) return { ...base, role: "processor", reason: null };
   if (RE.trader.test(all) || supplier || tradeScore >= 2) return { ...base, role: "trader", reason: null };
   return { ...base, role: "unclassified", reason: "perfil sem indicação clara de torrefação, importação ou comércio — revisar" };

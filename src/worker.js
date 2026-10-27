@@ -33,6 +33,7 @@ import * as inbound from "./inbound.js";
 import * as tasks from "./tasks.js";
 import * as openclaw from "./openclaw.js";
 import * as channels from "./channels.js";
+import * as companyChannels from "./company-channels.js";
 import * as tradeList from "./trade-list.js";
 import * as officialIds from "./official-ids.js";
 import * as importers from "./importers.js";
@@ -405,6 +406,11 @@ async function route(request, env, rid, internalActor = null) {
   if (ctp && method === "POST") return response(await linkContactProduct(request, env, actor, rid, ctp[1]), 201);
   const chn = path.match(/^\/api\/companies\/([^/]+)\/channels$/);
   if (chn && method === "POST") return response(await people.addChannel(request, env, actor, rid, chn[1]), 201);
+  // Canais publicados no site oficial (extração automática; src/company-channels.js).
+  if (chn && method === "GET") return response(await companyChannels.getChannels(env, actor, chn[1]));
+  const chr = path.match(/^\/api\/companies\/([^/]+)\/channels\/research$/);
+  if (chr && method === "POST") return response(await companyChannels.researchCompany(request, env, actor, rid, chr[1]));
+  if (path === "/api/channels/research-batch" && method === "POST") return response(await companyChannels.researchBatch(request, env, actor, rid));
   const fsp = path.match(/^\/api\/foreign-searches\/([^/]+)\/people\/research$/);
   if (fsp && method === "POST") return response(await people.researchSearchBatch(request, env, actor, rid, fsp[1]));
   const cgl = path.match(/^\/api\/companies\/([^/]+)\/gleif$/);

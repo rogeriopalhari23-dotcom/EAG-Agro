@@ -143,7 +143,7 @@ test("Aceitar vira contato (só e-mail pessoal publicado); estados cargo verific
   const ct = DB.raw.prepare("SELECT * FROM contacts WHERE id=?").get(a.data.contactId);
   assert.equal(ct.prospect_role, "provisional_decision_maker");
   assert.equal(ct.email_validation, "pending");
-  assert.match(ct.source_label, /Impressum/);
+  assert.match(ct.source_label, /^Aviso legal obrigatório no site da empresa/, "rótulo em português (regra de idioma de 2026-10-27)");
   // Cargo verificado e decisor confirmado vêm só de verificação registrada (com demanda).
   const demandId = crypto.randomUUID();
   DB.raw.prepare("INSERT INTO demands(id,tenant_id,company_id,commodity,product_id,created_by) VALUES (?,?,?,?,?,?)").run(demandId, admin.tenant_id, kr, "coffee", "product-05", admin.id);

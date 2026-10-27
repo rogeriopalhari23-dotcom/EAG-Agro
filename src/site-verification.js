@@ -141,9 +141,15 @@ const snippet = (text, re) => {
 };
 
 // ---------- leitura do site ----------
+export const htmlText = (html) => text(html);
 const text = (html) => html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/\s+/g, " ");
 const SUB = /href="([^"#]*(impressum|imprint|legal|aviso-legal|mentions|note-legali|kontakt|contact|contatti|contacto|contato|about|ueber-uns|uber-uns|über-uns|chi-siamo|azienda|empresa|nosotros|quienes-somos|quem-somos|institucional|unternehmen)[^"#]*)"/gi;
 export const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
+// Leitor seguro de uma página (endereço público, redirecionamento só no mesmo domínio, limite de tamanho), também usado
+// pela extração de canais (src/channel-extraction.js).
+export async function fetchPage(url, fetchImpl) {
+  return get(url, fetchImpl);
+}
 async function get(url, fetchImpl) {
   try {
     const home = publicSiteUrl(url);

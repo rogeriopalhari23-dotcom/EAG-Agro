@@ -22,7 +22,7 @@ const IMPRESSUM_COUNTRIES = new Set(["DE", "AT", "CH", "LI"]);
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
 const ADHERENT = ["in_icp", "pending_size", "out_small", "out_giant", "out_trader"];
 const SOURCE_LABEL = {
-  impressum: "Impressum (aviso legal obrigatório) no site da empresa",
+  impressum: "Aviso legal obrigatório no site da empresa",
   registry_qsa: "QSA da Receita Federal (BrasilAPI)",
   company_site: "Site da empresa (equipe publicada)",
   directory: "Diretório profissional",
@@ -30,6 +30,23 @@ const SOURCE_LABEL = {
   manual: "Registro manual com fonte",
 };
 const GENERIC_LOCAL = /^(info|kontakt|contact|office|mail|hello|hallo|service|team|post|vendas|comercial|compras|contato|sac|financeiro|admin|einkauf|verkauf|sales|shop|bestellung|orders?)$/i;
+
+// Cargo lido no aviso legal, apresentado em português (regra de idioma de 2026-10-27). O texto da fonte fica gravado
+// como foi lido (rastreabilidade); a tela recebe o resumo traduzido, marcado como tal. Cargo sem tradução conhecida
+// aparece como "cargo publicado na fonte (idioma original)".
+const TITLE_PT = [
+  [/gesch(ä|ae)ftsf(ü|ue)hr(er|erin|ende[rn]?)|gesch(ä|ae)ftsleitung|managing director/i, "diretor(a)-geral"],
+  [/vertreten durch|vertretungsberechtigt/i, "representante legal"],
+  [/inhaber|\binh\./i, "proprietário(a)"],
+  [/vorstand/i, "diretoria executiva"],
+  [/prokurist/i, "procurador(a) com poderes de gestão"],
+];
+export function titleLabel(title) {
+  if (!title) return title;
+  if (/^[\p{Script=Latin}\s().,/-]+$/u.test(title) && !/[äöüß]/i.test(title) && !TITLE_PT.some(([re]) => re.test(title))) return title;
+  const hit = TITLE_PT.find(([re]) => re.test(title));
+  return hit ? `${hit[1]} (cargo traduzido do aviso legal)` : "cargo publicado na fonte (idioma original)";
+}
 
 export async function nameHash(env, tenant, companyId, name) {
   const key = await secretKey(env, "SUPPRESSION_HMAC_KEY", { name: "HMAC", hash: "SHA-256" }, ["sign"]);
@@ -113,7 +130,7 @@ async function findPeople(c, unit, deps, env, at) {
 const relevanceOf = (kind, title) =>
   kind === "registry_qsa"
     ? `${title} no QSA da Receita: administra a empresa; em PME costuma decidir ou aprovar compras — a validar.`
-    : `${title} no aviso legal (Impressum): representante legal; em PME costuma decidir ou aprovar compras — a validar.`;
+    : `${titleLabel(title)} no aviso legal: representante legal; em PME costuma decidir ou aprovar compras — a validar.`;
 
 // POST /api/companies/:id/people/research — pesquisa pessoas numa empresa aderente (reaproveita pesquisa ainda válida).
 export async function researchCompany(request, env, actor, rid, companyId, deps = {}) {
@@ -261,7 +278,7 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       approval: approval(r.contact_id),
     };
     people.push({
-      id: r.id, name, title, relevance: r.relevance, roleSuggestion: r.role_suggestion,
+      id: r.id, name, title: titleLabel(title), relevance: r.relevance, roleSuggestion: r.role_suggestion,
       source: { kind: r.source_kind, label: SOURCE_LABEL[r.source_kind], url: r.source_url, verifiedAt: r.verified_at },
       stale: r.refresh_after <= at, staleNote: r.refresh_after <= at ? "Vínculo e cargo verificados há mais que o prazo da fonte: reconfira antes de usar." : null,
       status: r.status, contactId: r.contact_id, states,
@@ -420,7 +437,7 @@ export async function setPurchaseEvidence(request, env, actor, rid, companyId, p
   return { id: r.id, confirms: false };
 }
 
-// POST /api/companies/:id/channels — canal geral publicado da empresa (info@, kontakt@). Não é pessoa: não entra como
+// POST /api/companies/:id/channels — canal geral publicado da empresa (ex.: info@, contato@). Não é pessoa: não entra como
 // decisor; só serve à ficha de identificação do responsável. E-mail só publicado, com a URL da fonte.
 export async function addChannel(request, env, actor, rid, companyId) {
   requireRole(actor, WRITE_ROLES);

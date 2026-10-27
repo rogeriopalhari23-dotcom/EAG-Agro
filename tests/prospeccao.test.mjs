@@ -229,6 +229,9 @@ test("internacional: indicadores → seleção e busca pela política (R12.7) �
   assert.ok(j.events.some((e) => e.step === "accept" && /Papel comercial lido no diretório/.test(e.message)), JSON.stringify(j.events.filter((e) => e.step === "accept")));
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM discovery_candidates WHERE source='de_coffee_assoc' AND status='accepted' AND validated_at IS NULL").get().n, 0);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM discovery_candidates WHERE status IN ('new','accepted') AND website IS NOT NULL AND (roles_json IS NULL OR roles_json NOT LIKE '%\"site\"%')").get().n, 0, "site lido (ou tentado) uma vez");
+  // Canais publicados (2026-10-27): toda empresa cadastrada na busca tem leitura de canais registrada (ou a pendência).
+  assert.ok(j.events.some((e) => e.step === "evidence" && /Canais publicados no site oficial/.test(e.message)), JSON.stringify(j.events.filter((e) => e.step === "evidence")));
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_candidates fc LEFT JOIN channel_research cr ON cr.company_id=fc.company_id WHERE cr.company_id IS NULL").get().n, 0);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM campaigns WHERE status='active'").get().n, 0, "campanha nasce em rascunho");
   // R12.7 com a autorização delimitada: seleção, autorização e encaminhamento pela política (automação), sem clique.
   assert.deepEqual(actions, []);

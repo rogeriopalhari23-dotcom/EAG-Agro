@@ -10,7 +10,7 @@ import { proposalFor, MAP_VERSION } from "./discovery-map.js";
 import { osmCandidates, parseOverpass, overpassQuery, frCandidates, noCandidates, clLenaaCandidates, gleifLookup, eoriCheck, sourcesFor, OSM_ATTRIBUTION } from "./adapters/discovery.js";
 
 import { kvSearch, kvProfile, classifyCoffeeProfile, isGermanPlace, REFRESH_DAYS } from "./adapters/kaffeeverband.js";
-import { impressumWithCache, cachedImpressum, siteOrigin, emailScope } from "./people.js";
+import { impressumWithCache, cachedImpressum, siteOrigin, emailScope, titleLabel } from "./people.js";
 import { decryptPii } from "./crypto.js";
 import { consolidateRoles, mergeSignals, profileClassFor, activitySignal, rolesSummary } from "./commercial-roles.js";
 import { roleStatements, syncAutomatedProfile } from "./company-roles.js";
@@ -95,8 +95,8 @@ export async function getDiscovery(env, actor, id) {
     }
     const hit = JSON.parse(await decryptPii(row.result_json, env));
     c.contactEvidence = {
-      status: hit.status, url: hit.url, checkedAt: row.checked_at, stale: row.refresh_after <= at, source: "aviso legal (Impressum) do site da empresa",
-      people: (hit.people ?? []).map((p) => ({ name: p.name, title: p.title, kind: "representante legal — contato a validar" })),
+      status: hit.status, url: hit.url, checkedAt: row.checked_at, stale: row.refresh_after <= at, source: "aviso legal do site da empresa",
+      people: (hit.people ?? []).map((p) => ({ name: p.name, title: titleLabel(p.title), kind: "representante legal — contato a validar" })),
       generalEmail: hit.email ? { value: hit.email, scope: hit.people?.length && emailScope(hit.email, hit.people[0].name, "impressum") === "personal" ? "personal" : "generic" } : null,
       phone: hit.phone ?? null,
     };
@@ -513,7 +513,7 @@ export async function validateCandidates(request, env, actor, rid, id, deps = {}
 export async function researchCandidateContacts(request, env, actor, rid, id, deps = {}) {
   requireRole(actor, WRITE_ROLES);
   const { x, country } = await searchOf(env, actor, id, { open: true });
-  if (!["DE", "AT", "CH", "LI"].includes(country.iso2)) fail(422, "impressum_not_applicable", "Aviso legal padronizado (Impressum) só existe em DE, AT, CH e LI.");
+  if (!["DE", "AT", "CH", "LI"].includes(country.iso2)) fail(422, "impressum_not_applicable", "Aviso legal padronizado só existe em DE, AT, CH e LI.");
   const i = await bodyJson(request);
   const limit = Math.min(Math.max(Number(i.limit) || 25, 1), 25);
   const f = deps.fetch ?? fetch;
