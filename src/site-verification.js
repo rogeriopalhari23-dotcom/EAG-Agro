@@ -5,6 +5,7 @@
 // nada vem do resultado de busca (título, descrição ou link profundo não são lidos nem guardados).
 // Indício nunca vira confirmação: compra, importação do Brasil, vínculo e poder de decisão continuam a confirmar.
 import { VOCAB } from "./commodity-vocab.js";
+import { roleSignalsFromText } from "./role-signals.js";
 import { validCnpj } from "./prospect/site.js";
 import { validRut } from "./adapters/discovery.js";
 import { publicSiteUrl } from "./public-site-url.js";
@@ -221,5 +222,7 @@ export function verifyPages({ pages, iso2, commodity, segment }) {
     purchase: reach ? find(r.buy) : null, import: reach ? find(r.import) : null,
     brazil: reach ? !!find(r.brazil) : false,
     coop: reach && r.coop.test(all), nonBuyer: reach && r.nonBuyer.test(`${host} ${all.slice(0, 3000)}`) && !activity,
+    // Papel comercial por frase (src/role-signals.js), com a página de cada trecho; a razão social lida não classifica.
+    roleSignals: reach ? pages.flatMap((p) => roleSignalsFromText(p.text, { commodity, names: [nameAt?.name].filter(Boolean) }).map((sg) => ({ ...sg, url: p.url }))) : [],
   };
 }

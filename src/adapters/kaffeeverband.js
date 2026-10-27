@@ -6,6 +6,7 @@
 // Só Alemanha + café (SH 0901). Membro da associação = empresa do setor, não prova de compra; o texto da própria
 // empresa declarando que importa é sinal próprio (com fonte e data), não confirmação.
 import { AdapterError, httpError } from "./errors.js";
+import { roleSignalsFromText } from "../role-signals.js";
 
 export const KV_BASE = "https://www.kaffeeverband.de";
 const UA = "EAG-Compass/0.3 (+uso interno EAG Agro; consulta pontual)";
@@ -95,6 +96,14 @@ export function classifyCoffeeProfile(name, text) {
   const tradeScore = (all.match(RE.tradeWords) ?? []).length;
   const providerScore = (text.match(RE.providerWords) ?? []).length;
   const providerSelf = /\bals (unabhängige[rn]? )?berater|\bberatungsunternehmen|\bwir beraten\b|logistikdienstleister|dienstleister für|\bals handelsvertretung|lösungen renommierter maschinenbauer|hersteller(n)? im anlagenbau/i.exec(text);
+  // Papéis comerciais (src/commercial-roles.js), com o trecho de cada um: só frases do texto da empresa — o nome do
+  // membro não classifica (2026-10-27). Fornecer a torrefações é trader declarado; prestador declarado nega compra.
+  const sentenceWith = (re) => text.match(new RegExp(`[^.!]{0,160}(?:${re.source})[^.!]{0,120}`, "i"))?.[0]?.trim().slice(0, 300) ?? null;
+  base.signals = roleSignalsFromText(text, { commodity: "coffee", names: [name] });
+  if (supplier) base.signals.push({ role: "trader", state: "declared", commodity: "coffee", quote: sentenceWith(RE.supplierToRoasters) });
+  const providerHit = providerSelf ?? (providerScore >= 2 && providerScore > tradeScore && !roastSelfText ? text.match(RE.providerWords) : null);
+  RE.providerWords.lastIndex = 0;
+  if (providerHit && !roastSelfText) base.signals.push({ role: "any", negates: true, state: "declared", commodity: null, quote: sentenceWith(new RegExp(providerHit[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))) ?? providerHit[0] });
   if (!text.trim()) return namedRoastery ? { ...base, role: "processor", reason: null } : { ...base, role: "empty", reason: "perfil sem texto no diretório — classificar manualmente" };
   if (importer) return { ...base, role: roastStrong && !supplier ? "processor" : "trader", reason: null };
   // Descarte automático só com evidência clara de atividade incompatível no texto (autodescrição de prestador ou

@@ -13,6 +13,8 @@ import { decryptPii } from "./crypto.js";
 import { ensureForeignCompany } from "./foreign-companies.js";
 import { canHaveFicha, contactTargetFlag } from "./profiles.js";
 import { validationLinks } from "./discovery.js";
+import { companyRoles } from "./company-roles.js";
+import { ROLES, matchesRoleFilter } from "./commercial-roles.js";
 
 const SIZE_LABEL = { micro: "Micro", small: "Pequena", medium: "Média", medium_plus: "Média-mais", giant: "Grande / grupo" };
 // Referência de porte (aprovada em 2026-09-30): Recomendação da Comissão Europeia 2003/361/CE; fora da UE é referência
@@ -243,6 +245,9 @@ async function companyCard(env, actor, x, row, productId) {
   }
   const deciders = contacts.filter((c) => ["decision_maker", "provisional_decision_maker", "influencer"].includes(c.role) && c.verified);
   const ficha = canHaveFicha(profile);
+  // Papel comercial nesta commodity (src/commercial-roles.js), com fonte e data de cada fundamento; o de outra commodity
+  // aparece à parte e não conta. Não muda prioridade, ICP nem elegibilidade da ficha.
+  const roles = x.commodity ? await companyRoles(env, actor.tenant_id, row.id, x.commodity) : null;
   const pending = [];
   if (!row.size_class) pending.push("Porte não informado (registrar faixa com fonte).");
   else if (!row.size_source) pending.push("Porte sem fonte.");
@@ -281,6 +286,7 @@ async function companyCard(env, actor, x, row, productId) {
       finalConsumerConfirmed: profile?.profile_class === "final_consumer_confirmed",
     },
     importEvidence: proof, indications,
+    commercialRoles: roles,
     profile: profile ? { class: profile.profile_class, label: PROFILE_LABEL[profile.profile_class], icpStatus: profile.icp_status, icpLabel: ICP_LABEL[profile.icp_status] } : null,
     contacts, ficha: { ok: ficha.ok, reason: ficha.reason ?? ficha.note ?? null, needsIndividualApproval: true },
     pending,
@@ -325,7 +331,7 @@ export async function getSearch(env, actor, id) {
   const checks = (await s(env, "SELECT * FROM search_candidate_checks WHERE search_id=? ORDER BY created_at", x.id).all()).results;
   const all = [];
   for (const r of rows) {
-    const card = await companyCard(env, actor, { ...x, commodityTerm: plan.term, countryRef: country }, r, x.product_id);
+    const card = await companyCard(env, actor, { ...x, commodityTerm: plan.term, countryRef: country, commodity: p.commodity }, r, x.product_id);
     card.triage = { priority: r.cand_priority, priorityLabel: PRIORITY_LABEL[r.cand_priority], priorityReason: r.cand_priority_reason, status: r.cand_status, dismissReason: r.cand_dismiss_reason, decidedBy: r.cand_decided_by, decidedAt: r.cand_decided_at };
     card.checks = checks.filter((k) => k.company_id === r.id).map((k) => ({ id: k.id, topic: k.topic, note: k.note, sourceUrl: k.source_url, status: k.status, resolution: k.resolution, createdAt: k.created_at, resolvedAt: k.resolved_at }));
     if (card.checks.some((k) => k.status === "open")) card.pending.unshift(...card.checks.filter((k) => k.status === "open").map((k) => `A verificar: ${k.topic}.`));
@@ -385,6 +391,8 @@ export async function getSearch(env, actor, id) {
       potentialBuyers: count((c) => c.buyerStatus === "potential"),
       withVerifiedDecisionMaker: count((c) => c.contacts.some((k) => k.verified && ["decision_maker", "provisional_decision_maker"].includes(k.role))),
       eligibleForFicha: count((c) => c.ficha.ok),
+      // Por papel comercial: a empresa com dois papéis conta uma vez em cada; o cadastro continua um só.
+      byRole: Object.fromEntries([...ROLES, "multiple", "unknown", "review"].map((k) => [k, count((c) => matchesRoleFilter(c.commercialRoles, k))])),
     },
   };
   // Etapas que ainda dependem de pessoa (nada disso é automático nem presumido).

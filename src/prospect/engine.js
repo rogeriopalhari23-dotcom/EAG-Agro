@@ -544,6 +544,39 @@ const sizeRank = (profile, size) => {
 };
 
 // ---------------------------------------------------------------- nacional (motor de rodadas)
+// ---------------------------------------------------------------- papel comercial (internacional)
+const TRADER_REGISTRIES = new Set(["fr_registry", "no_registry"]);
+const ROLE_ROUNDS_MAX = 12;
+async function readRoles(ctx) {
+  const { state } = ctx;
+  state.roleRead ??= { rounds: 0, profiles: 0, sites: 0 };
+  if (state.roleRead.done || state.roleRead.rounds >= ROLE_ROUNDS_MAX) return null;
+  state.roleRead.rounds++;
+  const d = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery`);
+  if (!ok(d)) return null;
+  const items = [...(d.data.processors ?? []), ...(d.data.traders ?? [])];
+  let more = false;
+  if (items.some((c) => c.source === "de_coffee_assoc" && c.status !== "dismissed" && !c.validatedAt)) {
+    const v = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery/validate`, "POST", { limit: 40 });
+    if (ok(v)) {
+      // Continua enquanto o lote avança; perfil com falha de rede fica desconhecido (sem repetir sem fim).
+      const left = [...(v.data.discovery?.processors ?? []), ...(v.data.discovery?.traders ?? [])].filter((c) => c.source === "de_coffee_assoc" && c.status !== "dismissed" && !c.validatedAt).length;
+      state.roleRead.profiles += (v.data.checked ?? 0) - (v.data.failed ?? 0);
+      more ||= (v.data.checked ?? 0) > (v.data.failed ?? 0) && left > 0;
+    }
+    else ctx.log("accept", "pending", `Perfis do diretório: ${errText(v)}. O papel dessas empresas fica desconhecido até a leitura.`);
+  }
+  const r = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery/roles`, "POST", { limit: 25 });
+  if (ok(r)) { state.roleRead.sites += r.data.read ?? 0; more ||= (r.data.remaining ?? 0) > 0; }
+  else ctx.log("accept", "pending", `Sites das empresas (papel comercial): ${errText(r)}. O papel fica pelo que as fontes já trouxeram.`);
+  if (more && state.roleRead.rounds < ROLE_ROUNDS_MAX) return { waitFor: "roles", waitMs: 5_000 };
+  state.roleRead.done = true;
+  const after = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery`);
+  const b = after.data?.counts?.byRole ?? {};
+  ctx.log("accept", "ok", `Papel comercial lido no diretório (${state.roleRead.profiles} perfil(is)) e nos sites das empresas (${state.roleRead.sites}): ${b.consumer_processor ?? 0} consumidor/processador, ${b.importer ?? 0} importador, ${b.trader ?? 0} trader, ${b.distributor ?? 0} distribuidor; ${b.multiple ?? 0} com mais de um papel, ${b.unknown ?? 0} desconhecido(s), ${b.review ?? 0} em revisão por conflito. Papel não prova compra, importação do Brasil nem decisão.`);
+  return null;
+}
+
 // ---------------------------------------------------------------- empresas já cadastradas (os dois mercados)
 // Antes de procurar só empresas novas: as já cadastradas com atividade compatível com a commodity, no raio (nacional)
 // ou no país (internacional), ainda sem relação com este produto. Compatibilidade é motivo para investigar, não prova
@@ -1093,6 +1126,13 @@ const INTERNATIONAL = {
         st.done = true;
         st.found = r.data.found ?? 0;
         ctx.log("discover", "ok", `${src.label ?? src.key}: ${r.data.found ?? 0} empresa(s) encontrada(s) (indício, não prova de compra nem de importação).`);
+        // Registro oficial com atividade de atacado para a commodity (NACE do mapa): o grupo de comércio também é pedido,
+        // para importadores e atacadistas não ficarem de fora por não serem consumidores (2026-10-27). Mesma fonte gratuita.
+        if (TRADER_REGISTRIES.has(src.key) && (d.data.proposal?.traders?.nace ?? []).length && !st.traders?.done) {
+          const t = await ctx.call(`/api/foreign-searches/${state.searchId}/discover`, "POST", { source: src.key, role: "trader" });
+          st.traders = ok(t) ? { done: true, found: t.data.found ?? 0 } : { done: true, failed: errText(t) };
+          ctx.log("discover", ok(t) ? "ok" : "pending", ok(t) ? `${src.label ?? src.key} (atacado da commodity): ${t.data.found ?? 0} empresa(s) encontrada(s) (indício de comércio, não prova de compra nem de importação).` : `${src.label ?? src.key} (atacado da commodity): ${errText(t)}.`);
+        }
       } else if (r.data?.error?.code === "source_unavailable" && st.tries <= MAX_SOURCE_RETRIES) {
         waiting = true;
         ctx.log("discover", "waiting", `${src.label ?? src.key} indisponível; nova tentativa automática (${st.tries}/${MAX_SOURCE_RETRIES}).`);
@@ -1107,6 +1147,10 @@ const INTERNATIONAL = {
   },
   async accept(ctx) {
     const { state, policy } = ctx;
+    // Papel comercial antes do aceite (2026-10-27): perfis do diretório setorial e site da própria empresa, em lotes e com
+    // cache (fontes gratuitas, sem busca web). Sem isso, todo membro do diretório entrava como consumidor.
+    const roles = await readRoles(ctx);
+    if (roles) return roles;
     const d = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery`);
     const fresh = [...(d.data.processors ?? []), ...(d.data.traders ?? [])].filter((c) => c.status === "new");
     const rule = new Set(policy.policy.international?.acceptCandidatesWith ?? ["registry_id", "website"]);

@@ -58,7 +58,7 @@ export const segmentRole = (g) => (TRADER_ROLES.has(String(g?.role ?? "").toLowe
 const has = (x) => x && x.status && x.status !== "none";
 export function roleFits(role, result) {
   const a = result.assessment ?? {};
-  if (role === "trader") return has(a.trade) || has(a.resale) || ["trader", "reseller", "possible_reseller"].includes(a.role);
+  if (role === "trader") return has(a.trade) || has(a.resale) || has(a.import) || ["trader", "reseller", "possible_reseller"].includes(a.role);
   // Consumo: trader ou revenda sem uso da commodity não conta; com uso sustentado, o vínculo de consumo vale.
   return !(result.status === "separated" && !has(a.commodityUse));
 }

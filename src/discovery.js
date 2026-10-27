@@ -12,11 +12,44 @@ import { osmCandidates, parseOverpass, overpassQuery, frCandidates, noCandidates
 import { kvSearch, kvProfile, classifyCoffeeProfile, isGermanPlace, REFRESH_DAYS } from "./adapters/kaffeeverband.js";
 import { impressumWithCache, cachedImpressum, siteOrigin, emailScope } from "./people.js";
 import { decryptPii } from "./crypto.js";
+import { consolidateRoles, mergeSignals, profileClassFor, activitySignal, rolesSummary } from "./commercial-roles.js";
+import { roleStatements, syncAutomatedProfile } from "./company-roles.js";
+import { roleSignalsFromText } from "./role-signals.js";
+import { readSite } from "./site-verification.js";
 
 const SYSTEM_ID = "system-discovery";
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
 export const SOURCE_LABEL = { de_coffee_assoc: "Deutscher Kaffeeverband — Kaffeekontakte", osm: "OpenStreetMap (Overpass)", fr_registry: "Registro oficial da França (API Recherche d'entreprises)", no_registry: "Registro oficial da Noruega (Brønnøysund)", cl_sag_lenaa: "SAG (Chile) — LENAA, fabricantes de alimentos para animais" };
 const NACE_RE = /^\d{2}\.\d{2}$/;
+
+// Papel comercial da candidata (src/commercial-roles.js, 2026-10-27): sinais de cada fonte lida, com a data da leitura.
+// roles_json = { signals: [{ ...sinal, sourceKey }], read: { [sourceKey]: data } }; sourceKey = activity | directory | site.
+export const candidateSignals = (r) => {
+  try {
+    const v = JSON.parse(r.roles_json ?? "null");
+    return v && Array.isArray(v.signals) ? { signals: v.signals, read: v.read ?? {} } : { signals: [], read: {} };
+  } catch {
+    return { signals: [], read: {} };
+  }
+};
+// Primária para o agrupamento antigo (processors × traders): com uso da commodity, processadora; só comércio, trader.
+const primaryRole = (roles) => (profileClassFor(roles) === "trader_distributor" ? "trader" : "processor");
+const commodityOf = async (env, tenant, x) => (await s(env, "SELECT commodity FROM products WHERE tenant_id=? AND id=?", tenant, x.product_id).first())?.commodity ?? null;
+const rolesJson = (sourceKey, signals, at) => JSON.stringify({ signals: signals.map((x) => ({ ...x, sourceKey })), read: { [sourceKey]: at } });
+// Sinais novos de uma fonte substituem os anteriores da MESMA fonte → candidata e, se já aceita, empresa e perfil criado
+// por automação. Nunca muda status, aceite ou descarte.
+async function applySignals(env, tenant, c, { commodity, productId, sourceKey, signals, at, by }) {
+  const cur = candidateSignals(c);
+  const next = { signals: [...cur.signals.filter((x) => x.sourceKey !== sourceKey), ...mergeSignals(signals).map((x) => ({ ...x, sourceKey }))], read: { ...cur.read, [sourceKey]: at } };
+  const roles = consolidateRoles(next.signals, commodity);
+  const stmts = [s(env, "UPDATE discovery_candidates SET roles_json=?,role=? WHERE id=?", JSON.stringify(next), primaryRole(roles), c.id)];
+  if (c.company_id) {
+    stmts.push(...roleStatements(env, tenant, c.company_id, next.signals, by));
+    const sync = await syncAutomatedProfile(env, tenant, { companyId: c.company_id, productId, roles, by, at });
+    if (sync) stmts.push(sync);
+  }
+  return stmts;
+}
 
 async function searchOf(env, actor, id, { open = false } = {}) {
   const x = await s(env, "SELECT * FROM foreign_searches WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
@@ -32,6 +65,7 @@ const FR_OVERSEAS = { GP: "971", MQ: "972", GF: "973", RE: "974", YT: "976" };
 // GET /api/foreign-searches/:id/discovery — proposta de atividades, fontes do país e candidatos encontrados.
 export async function getDiscovery(env, actor, id) {
   const { x, country, hs6 } = await searchOf(env, actor, id);
+  const commodity = await commodityOf(env, actor.tenant_id, x);
   const rows = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? ORDER BY role, CASE eori_status WHEN 'valid' THEN 0 WHEN 'not_checked' THEN 1 ELSE 2 END, CASE size_band WHEN 'small' THEN 0 WHEN 'medium' THEN 0 WHEN 'medium_plus' THEN 1 WHEN 'micro' THEN 3 ELSE 2 END, name", x.id).all()).results;
   // Possível duplicata: mesmo nome normalizado de outro candidato ou de empresa já cadastrada no país (nunca funde sozinho).
   const known = (await s(env, "SELECT id,legal_name FROM companies WHERE tenant_id=? AND country_code=?", actor.tenant_id, country.iso2).all()).results;
@@ -46,6 +80,8 @@ export async function getDiscovery(env, actor, id) {
     importSignal: r.eori ? { eori: r.eori, status: r.eori_status, checkedAt: r.eori_checked_at } : null,
     importStatement: r.import_statement, mentionsBrazil: !!r.mentions_brazil, validatedAt: r.validated_at, validationNote: r.validation_note,
     possibleDuplicate: (byKey.get(normalizeName(r.name)) ?? []).length > 1 || (r.status === "new" && known.some((k) => normalizeName(k.legal_name) === normalizeName(r.name))),
+    // Papel comercial para esta commodity, com o estado da evidência e o fundamento (fonte, trecho, data) de cada papel.
+    roles: { ...consolidateRoles(candidateSignals(r).signals, commodity), read: candidateSignals(r).read },
   });
   const items = rows.map(view);
   // Evidência de contatos (aviso legal do site), só leitura: não é aceite nem autorização de envio.
@@ -78,6 +114,7 @@ export async function getDiscovery(env, actor, id) {
       relevant: count((c) => c.status !== "dismissed" && (c.source !== "de_coffee_assoc" || c.validatedAt)),
       withImportStatement: count((c) => c.status !== "dismissed" && c.importStatement),
       autoDismissed: count((c) => c.status === "dismissed" && (c.dismissReason ?? "").startsWith("[automático]")),
+      byRole: { consumer_processor: count((c) => c.status !== "dismissed" && c.roles.roles.some((x) => x.role === "consumer_processor" && x.state !== "conflict")), importer: count((c) => c.status !== "dismissed" && c.roles.roles.some((x) => x.role === "importer" && x.state !== "conflict")), trader: count((c) => c.status !== "dismissed" && c.roles.roles.some((x) => x.role === "trader" && x.state !== "conflict")), distributor: count((c) => c.status !== "dismissed" && c.roles.roles.some((x) => x.role === "distributor" && x.state !== "conflict")), multiple: count((c) => c.status !== "dismissed" && c.roles.multiple), unknown: count((c) => c.status !== "dismissed" && c.roles.unknown), review: count((c) => c.status !== "dismissed" && c.roles.review.length > 0) },
       withEori: count((c) => c.importSignal?.status === "valid"), found: items.length, new: count((c) => c.status === "new"), accepted: count((c) => c.status === "accepted"), dismissed: count((c) => c.status === "dismissed"), processors: count((c) => c.role === "processor"), traders: count((c) => c.role === "trader") },
     processors: items.filter((c) => c.role === "processor"),
     traders: items.filter((c) => c.role === "trader"),
@@ -163,15 +200,20 @@ export async function discover(request, env, actor, rid, id, deps = {}) {
       runId, x.id, SOURCE_LABEL[source], `${role === "trader" ? "traders" : "consumidoras/processadoras"}; ${r.query}`.slice(0, 500), r.candidates.length, r.browser ? 1 : r.calls ?? 1, Math.max(0, Math.round((Date.now() - started) / 60000)), note, actor.id,
     ),
   ];
+  // Papel pela atividade da fonte (código do registro, etiqueta do mapa): indício para esta commodity. Atacado (NACE 46)
+  // é distribuidor/atacadista; processamento, consumidor/processador. Importação só com fonte própria (EORI é sinal à parte).
+  const commodity = await commodityOf(env, actor.tenant_id, x);
+  const at = now();
   for (const c of r.candidates)
     stmts.push(
       s(
         env,
-        `INSERT OR IGNORE INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,legal_name_hint,city,website,activity_code,activity_label,size_band,size_source,registry_id,registry_type,record_url,eori,eori_status,eori_checked_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT OR IGNORE INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,legal_name_hint,city,website,activity_code,activity_label,size_band,size_source,registry_id,registry_type,record_url,eori,eori_status,eori_checked_at,roles_json)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         crypto.randomUUID(), x.id, runId, source, c.externalId, role, c.name, c.legalNameHint, c.city, c.website, c.activity?.code ?? null, c.activity?.label ?? null,
         c.size?.band ?? null, c.size?.source ?? null, c.registry?.id ?? null, c.registry?.type ?? null, c.recordUrl,
         c.eori ?? null, c.eoriStatus ?? "not_checked", c.eoriStatus && c.eoriStatus !== "not_checked" ? r.eoriAt : null,
+        rolesJson("activity", [activitySignal(role === "trader" ? "distributor" : "consumer_processor", { commodity, source: SOURCE_LABEL[source], url: c.recordUrl, date: at.slice(0, 10), quote: `atividade na fonte: ${c.activity?.label ?? c.activity?.code ?? (role === "trader" ? "atacado" : "processamento")}${c.activity?.code ? ` (${c.activity.code})` : ""}` })], at),
       ),
     );
   stmts.push(auditStatement(env, actor, rid, "foreign_search.discovered", "foreign_search", x.id, { source, role, nace: source === "cl_sag_lenaa" ? null : nace, found: r.candidates.length, total: r.total }));
@@ -221,16 +263,23 @@ export async function accept(request, env, actor, rid, id) {
     // Porte oficial do registro, com a fonte, quando a empresa ainda não tem porte.
     if (c.size_band && !co?.size_class) stmts.push(s(env, "UPDATE companies SET size_class=?,size_source=?,size_basis='estimated',size_checked_at=?,updated_at=? WHERE id=? AND size_class IS NULL", c.size_band, c.size_source, at, at, companyId));
     // Perfil pela atividade (indício): processadora → possível consumidora final; atacado → trader (R14.2 permite só "possível").
+    // Papel comercial (src/commercial-roles.js): os sinais da candidata passam para a empresa, nesta commodity; o EORI
+    // ativo é indício genérico de importação (não diz a commodity nem a origem). Candidata sem papel lido (linha antiga):
+    // o grupo da fonte, como antes.
+    const sig = candidateSignals(c);
+    const eoriSig = c.eori_status === "valid" ? [{ role: "importer", state: "indication", commodity: null, source: "EORI ativo (validação EOS da Comissão Europeia)", url: "https://ec.europa.eu/taxation_customs/dds2/eos/eori_validation.jsp", date: c.eori_checked_at?.slice(0, 10) ?? null, quote: `EORI ${c.eori} ativo: registrada na aduana para importar/exportar` }] : [];
+    const roles = consolidateRoles([...sig.signals, ...eoriSig], p.commodity);
+    if (c.roles_json || eoriSig.length) stmts.push(...roleStatements(env, actor.tenant_id, companyId, [...sig.signals, ...eoriSig], actor.id));
     const profile = await s(env, "SELECT id FROM buyer_profiles WHERE tenant_id=? AND company_id=? AND unit_key='' AND product_id=?", actor.tenant_id, companyId, p.id).first();
     if (!profile) {
-      const cls = c.role === "trader" ? "trader_distributor" : "possible_final_consumer";
+      const cls = c.roles_json ? profileClassFor(roles) : c.role === "trader" ? "trader_distributor" : "possible_final_consumer";
       const band = co?.size_class ?? c.size_band ?? null;
       stmts.push(
         s(
           env,
           "INSERT INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'',?,?,?,?,0,?)",
           crypto.randomUUID(), actor.tenant_id, companyId, p.id, cls,
-          `Atividade no cadastro/mapa: ${c.activity_label ?? c.activity_code} — ${SOURCE_LABEL[c.source]} (${c.record_url}). Indício, não prova de compra (P1).`,
+          `Atividade no cadastro/mapa: ${c.activity_label ?? c.activity_code} — ${SOURCE_LABEL[c.source]} (${c.record_url}).${c.roles_json ? ` Papel comercial: ${rolesSummary(roles)}.` : ""} Indício, não prova de compra (P1).`,
           icpStatus({ profileClass: cls, sizeBand: band }), actor.id,
         ),
       );
@@ -316,9 +365,23 @@ async function cached(env, source, externalId, at) {
   return r ? { ...JSON.parse(r.result_json), checkedAt: r.checked_at, url: r.url } : null;
 }
 const ROLE_LABEL = { processor: "torrefação/processadora", trader: "importador/trader", non_buyer: "não comprador", unclassified: "não classificado", empty: "a classificar (perfil sem texto)" };
-function applyValidation(env, c, v, at) {
+// Perfil do diretório lido (ou reaproveitado do cache) → candidata nova OU já aceita. Papel comercial pelos sinais do
+// texto (src/commercial-roles.js); o cache anterior a 2026-10-27 guardou o texto do perfil, e os sinais são recalculados
+// dele sem nova consulta. Descarte automático continua só para candidata nova com prestador declarado.
+const withSignals = (c, v) => (v && !v.signals && typeof v.profileText === "string" ? { ...v, ...classifyCoffeeProfile(c.name, v.profileText) } : v);
+async function applyValidation(env, tenant, x, c, v0, at, commodity) {
+  const v = withSignals(c, v0);
+  const stmts = [legacyValidation(env, c, v, at)];
+  if (v.signals) {
+    const date = (v.checkedAt ?? at).slice(0, 10);
+    const signals = v.signals.map((sg) => ({ ...sg, source: `${SOURCE_LABEL.de_coffee_assoc} — perfil da própria empresa`, url: c.record_url, date }));
+    stmts.push(...(await applySignals(env, tenant, { ...c, company_id: c.company_id }, { commodity, productId: x.product_id, sourceKey: "directory", signals, at, by: SYSTEM_ID })));
+  }
+  return stmts;
+}
+function legacyValidation(env, c, v, at) {
   // Descarte automático só para prestador (critério claro); perfil vazio ou sem indicação fica para revisão humana.
-  const dismiss = v.role === "non_buyer" ? 1 : 0;
+  const dismiss = v.role === "non_buyer" && c.status === "new" ? 1 : 0;
   const note = `papel: ${ROLE_LABEL[v.role]}${v.importStatement ? "; declara importação" : ""}${v.mentionsBrazil ? "; menciona Brasil" : ""}`;
   return s(
     env,
@@ -327,7 +390,7 @@ function applyValidation(env, c, v, at) {
        dismiss_reason=CASE WHEN ?=1 THEN ? ELSE dismiss_reason END,
        decided_by=CASE WHEN ?=1 THEN ? ELSE decided_by END,
        decided_at=CASE WHEN ?=1 THEN ? ELSE decided_at END
-     WHERE id=? AND status='new'`,
+     WHERE id=? AND status IN ('new','accepted')`,
     v.role === "trader" ? "trader" : "processor", v.importStatement ?? null, v.mentionsBrazil ? 1 : 0, v.checkedAt ?? at, note,
     dismiss, dismiss, `[automático] ${v.reason}`, dismiss, SYSTEM_ID, dismiss, at, c.id,
   );
@@ -369,8 +432,8 @@ async function discoverKaffeeverband(env, actor, rid, x, deps) {
     stmts.push(
       s(
         env,
-        `INSERT OR IGNORE INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,city,website,activity_code,activity_label,record_url,status,dismiss_reason,decided_by,decided_at)
-         VALUES (?,?,?,'de_coffee_assoc',?,'processor',?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT OR IGNORE INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,city,website,activity_code,activity_label,record_url,status,dismiss_reason,decided_by,decided_at,roles_json)
+         VALUES (?,?,?,'de_coffee_assoc',?,'processor',?,?,?,?,?,?,?,?,?,?,'{"signals":[],"read":{}}')`,
         crypto.randomUUID(), x.id, runId, e.externalId, e.name, city, e.website, "Kaffeeverband", "membro do Deutscher Kaffeeverband", e.profileUrl,
         foreign ? "dismissed" : "new", foreign ? `[automático] fora da Alemanha (${e.place ?? "sem endereço"})` : null, foreign ? SYSTEM_ID : null, foreign ? at : null,
       ),
@@ -379,14 +442,16 @@ async function discoverKaffeeverband(env, actor, rid, x, deps) {
   stmts.push(auditStatement(env, actor, rid, "foreign_search.discovered", "foreign_search", x.id, { source: "de_coffee_assoc", found: list.length }));
   for (let k = 0; k < stmts.length; k += 90) await commit(env, stmts.slice(k, k + 90));
   // Empresas já pesquisadas e dentro do prazo da fonte: validação reaproveitada sem nova consulta.
-  const pending = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND source='de_coffee_assoc' AND status='new' AND validated_at IS NULL", x.id).all()).results;
+  const commodity = await commodityOf(env, actor.tenant_id, x);
+  const pending = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND source='de_coffee_assoc' AND status IN ('new','accepted') AND validated_at IS NULL", x.id).all()).results;
   const reuse = [];
+  let reusedCount = 0;
   for (const c of pending) {
     const v = await cached(env, "de_coffee_assoc", c.external_id, at);
-    if (v) reuse.push(applyValidation(env, c, v, at));
+    if (v) { reusedCount++; reuse.push(...(await applyValidation(env, actor.tenant_id, x, c, v, at, commodity))); }
   }
   if (reuse.length) await commit(env, reuse);
-  return { runId, source: "de_coffee_assoc", role: "processor", found: list.length, totalInSource: list.length, truncated: false, reusedFromCache: reuse.length, discovery: await getDiscovery(env, actor, x.id) };
+  return { runId, source: "de_coffee_assoc", role: "processor", found: list.length, totalInSource: list.length, truncated: false, reusedFromCache: reusedCount, discovery: await getDiscovery(env, actor, x.id) };
 }
 
 // POST /api/foreign-searches/:id/discovery/validate — segunda etapa, só para as candidatas ainda relevantes.
@@ -398,7 +463,9 @@ export async function validateCandidates(request, env, actor, rid, id, deps = {}
   const f = deps.fetch ?? fetch;
   const pause = deps.pause ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const at = deps.now?.() ?? now();
-  const todo = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND source='de_coffee_assoc' AND status='new' AND validated_at IS NULL ORDER BY name LIMIT ?", x.id, limit).all()).results;
+  // Também as já aceitas sem perfil lido (aceite anterior à validação): o papel delas é corrigido sem novo aceite.
+  const commodity = await commodityOf(env, actor.tenant_id, x);
+  const todo = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND source='de_coffee_assoc' AND status IN ('new','accepted') AND validated_at IS NULL ORDER BY status='accepted', name LIMIT ?", x.id, limit).all()).results;
   const started = Date.now();
   let calls = 0, reused = 0, failed = 0;
   const stmts = [];
@@ -425,7 +492,7 @@ export async function validateCandidates(request, env, actor, rid, id, deps = {}
         continue;
       }
     }
-    stmts.push(applyValidation(env, c, v, at));
+    stmts.push(...(await applyValidation(env, actor.tenant_id, x, c, v, at, commodity)));
   }
   const runId = crypto.randomUUID();
   stmts.unshift(
@@ -474,4 +541,53 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
   stmts.push(auditStatement(env, actor, rid, "discovery.contacts_researched", "foreign_search", x.id, { checked, reused, requests, withPeople }));
   await commit(env, stmts);
   return { checked, reusedFromCache: reused, requests, withPeople, remaining: Math.max(pending, 0) };
+}
+
+// ---------- Papel comercial pelo site da própria empresa (2026-10-27) ----------
+// O diretório e o mapa dizem pouco sobre o papel (26 de 50 perfis do diretório alemão vieram sem texto em 23/10): o
+// Compass lê a página inicial e até duas páginas internas do site publicado pela fonte, uma vez por site e commodity
+// (cache de 90 dias; site sem resposta, 7 dias), e grava os sinais por frase (src/role-signals.js). Fonte gratuita, sem
+// busca web e sem orçamento; o lote é pequeno e a reexecução reaproveita o que já foi lido.
+const SITE_ROLE_DAYS = 90, SITE_ROLE_RETRY_DAYS = 7;
+export async function readCandidateRoles(request, env, actor, rid, id, deps = {}) {
+  requireRole(actor, WRITE_ROLES);
+  const { x } = await searchOf(env, actor, id, { open: true });
+  const i = await bodyJson(request).catch(() => ({}));
+  const limit = Math.min(Math.max(Number(i?.limit) || 10, 1), 25);
+  const at = deps.now?.() ?? now();
+  const commodity = await commodityOf(env, actor.tenant_id, x);
+  const siteFetch = deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch;
+  const rows = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND status IN ('new','accepted') AND website IS NOT NULL ORDER BY status='accepted', name", x.id).all()).results;
+  const todo = rows.filter((r) => siteOrigin(r.website) && !candidateSignals(r).read.site);
+  const batch = todo.slice(0, limit);
+  let fetchedSites = 0, pages = 0, reused = 0, withRoles = 0;
+  const stmts = [];
+  for (const c of batch) {
+    const origin = siteOrigin(c.website);
+    const key = `${origin}|${commodity}`;
+    let hit = await cached(env, "site_roles", key, at);
+    if (hit) reused++;
+    else {
+      const read = await readSite(`${origin}/`, siteFetch);
+      fetchedSites++;
+      pages += read.length;
+      const reach = read.some((p) => (p.text ?? "").trim().length > 200);
+      const names = [c.name, c.legal_name_hint].filter(Boolean);
+      const signals = reach ? read.flatMap((p) => roleSignalsFromText(p.text ?? "", { commodity, names }).map((sg) => ({ ...sg, url: p.url }))) : [];
+      hit = { reach, signals, pages: read.map((p) => ({ url: p.url, status: p.status, error: p.error ?? null })), checkedAt: at };
+      stmts.push(s(env, "INSERT INTO research_cache(source,external_id,url,checked_at,refresh_after,result_json,discard_reason) VALUES ('site_roles',?,?,?,?,?,?) ON CONFLICT(source,external_id) DO UPDATE SET url=excluded.url,checked_at=excluded.checked_at,refresh_after=excluded.refresh_after,result_json=excluded.result_json,discard_reason=excluded.discard_reason",
+        key, `${origin}/`, at, addDays(at, reach ? SITE_ROLE_DAYS : SITE_ROLE_RETRY_DAYS), JSON.stringify(hit), reach ? null : "site sem resposta ou sem texto"));
+    }
+    const date = (hit.checkedAt ?? at).slice(0, 10);
+    const signals = (hit.signals ?? []).map((sg) => ({ ...sg, source: `Site da própria empresa, lido pelo Compass em ${date}`, date }));
+    if (consolidateRoles(signals, commodity).roles.length) withRoles++;
+    stmts.push(...(await applySignals(env, actor.tenant_id, c, { commodity, productId: x.product_id, sourceKey: "site", signals, at, by: actor.id })));
+  }
+  if (batch.length) {
+    stmts.unshift(s(env, "INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,query_text,result_count,api_calls,cost_usd,minutes,duration_ms,note,recorded_by) VALUES (?,?,?,'company_website',?,?,?,0,0,NULL,?,?)",
+      crypto.randomUUID(), x.id, "Sites das próprias empresas — papel comercial", `${batch.length} site(s)`, withRoles, pages, `${reused} reaproveitado(s) do cache; ${fetchedSites} lido(s) agora; papel identificado em ${withRoles}`, actor.id));
+    stmts.push(auditStatement(env, actor, rid, "discovery.roles_read", "foreign_search", x.id, { sites: batch.length, fetchedSites, pages, reused, withRoles }));
+  }
+  for (let k = 0; k < stmts.length; k += 90) await commit(env, stmts.slice(k, k + 90));
+  return { read: batch.length, fetchedSites, pages, reusedFromCache: reused, withRoles, remaining: todo.length - batch.length };
 }

@@ -8,6 +8,8 @@ import { statement as s, commit, auditStatement, now } from "./store.js";
 import { haversineKm } from "./geo.js";
 import { icpStatus } from "./profiles.js";
 import { standingRestrictions } from "./relations.js";
+import { rolesByCompany } from "./company-roles.js";
+import { hasRole, hasTradeRole, rolesSummary } from "./commercial-roles.js";
 
 // Subclasses CNAE 2.3 conferidas, uma a uma, na API de dados do IBGE em 2026-10-21.
 export const CNAE_SOURCE = "CNAE 2.3, subclasses conferidas na API de dados do IBGE (servicodados.ibge.gov.br/api/v2/cnae/subclasses) em 2026-10-21";
@@ -108,6 +110,9 @@ export async function existingCompatible(env, tenant, { product, market, iso2, o
   const related = new Map();
   for (const r of (await s(env, "SELECT b.company_id,b.unit_key,b.product_id,p.commodity,COALESCE(p.display_name,p.variant_name) label FROM buyer_profiles b JOIN products p ON p.id=b.product_id WHERE b.tenant_id=?", tenant).all()).results)
     (related.get(r.company_id) ?? related.set(r.company_id, []).get(r.company_id)).push(r);
+  // Papel comercial gravado (src/company-roles.js), SÓ desta commodity: importar café não torna a empresa compatível com
+  // milho; o de outra commodity aparece à parte, sem contar.
+  const roleMap = await rolesByCompany(env, tenant, companies.map((c) => c.id), product.commodity);
   const out = new Map();
   for (const c of companies) {
     const rel = related.get(c.id) ?? [];
@@ -121,10 +126,14 @@ export async function existingCompatible(env, tenant, { product, market, iso2, o
     let cnaes = [];
     try { cnaes = [c.primary_cnae, ...JSON.parse(c.secondary_cnaes_json ?? "[]").map((x) => x?.code ?? x)]; } catch { cnaes = [c.primary_cnae]; }
     const fit = compatibleActivity(product.commodity, { cnaes, activityText: c.activity_text ?? "", related: rel });
-    if (!fit.compatible) continue;
+    const roles = roleMap.get(c.id);
+    if (!roles.unknown) fit.reasons.push(`papel comercial registrado para esta commodity: ${rolesSummary(roles)}`);
+    if (!fit.compatible && roles.unknown) continue;
+    // Com uso da commodity, a prioridade de consumidor vale (mesmo se também importa ou revende); só comércio, separado.
+    const trader = hasRole(roles, "consumer_processor") ? false : fit.trader || hasTradeRole(roles);
     const prev = out.get(c.id);
     if (prev && (prev.km ?? 1e9) <= (km ?? 1e9)) continue;
-    out.set(c.id, { companyId: c.id, name: c.trade_name || c.legal_name, unitId: c.unit_id, km: km == null ? null : Math.round(km), reasons: fit.reasons, trader: fit.trader, sizeCode: c.size_code, sizeBand: c.size_class, otherProducts: [...new Set(rel.map((x) => x.label))] });
+    out.set(c.id, { companyId: c.id, name: c.trade_name || c.legal_name, unitId: c.unit_id, km: km == null ? null : Math.round(km), reasons: fit.reasons, trader, roles: roles.unknown ? null : rolesSummary(roles), rolesOtherCommodity: roles.otherCommodity.map((x) => `${x.label} (${x.commodity})`), sizeCode: c.size_code, sizeBand: c.size_class, otherProducts: [...new Set(rel.map((x) => x.label))] });
   }
   const list = [...out.values()].sort((a, b) => (a.trader ? 1 : 0) - (b.trader ? 1 : 0) || (a.km ?? 0) - (b.km ?? 0)).slice(0, limit);
   for (const x of list) x.restrictions = await standingRestrictions(env, tenant, x.companyId);

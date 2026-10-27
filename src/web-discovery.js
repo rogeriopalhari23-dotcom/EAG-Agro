@@ -24,6 +24,9 @@ import { ensureForeignCompany, normalizeName } from "./foreign-companies.js";
 import { icpStatus } from "./profiles.js";
 import { SOURCE_CATALOG } from "./rodada/sources/catalog.js";
 import { segmentsFor, VOCAB } from "./commodity-vocab.js";
+import { consolidateRoles, fitsSegment, segmentKind, profileClassFor } from "./commercial-roles.js";
+import { roleStatements } from "./company-roles.js";
+import { candidateSignals } from "./discovery.js";
 import { readSite, verifyPages, hostOf } from "./site-verification.js";
 import { isWebExecutor, requireWebRegistration, webRegistrationStatus } from "./web-permissions.js";
 import { publicSiteUrl } from "./public-site-url.js";
@@ -318,7 +321,7 @@ const SOURCE_ROLES = { osm: ["processor"], cl_sag_lenaa: ["processor"], fr_regis
 export async function foreignSegments(env, x, country, hs6, p, at = now()) {
   const avail = sourcesFor(country.iso2, hs6).filter((z) => z.available);
   const runs = (await s(env, "SELECT source_label,note,query_text,recorded_at FROM foreign_search_sources WHERE search_id=?", x.id).all()).results;
-  const rows = (await s(env, "SELECT source,external_id,role,status,website,activity_code,activity_label,name,validated_at,import_statement,eori_status,registry_id,registry_type,company_id FROM discovery_candidates WHERE search_id=?", x.id).all()).results;
+  const rows = (await s(env, "SELECT source,external_id,role,status,website,activity_code,activity_label,name,validated_at,import_statement,eori_status,registry_id,registry_type,company_id,roles_json FROM discovery_candidates WHERE search_id=?", x.id).all()).results;
   const out = [];
   for (const segment of segmentsFor(p.commodity)) {
     const srcs = avail.filter((z) => SOURCE_ROLES[z.key]?.includes(segment.role)).map((z) => {
@@ -326,7 +329,16 @@ export async function foreignSegments(env, x, country, hs6, p, at = now()) {
       return { key: z.key, label: z.label, attempted: mine.length > 0, failed: mine.length > 0 && mine.every((r) => /^FALHA:/.test(r.note ?? "")) };
     });
     const pendingValidation = srcs.some((z) => z.key === "de_coffee_assoc") ? rows.filter((r) => r.source === "de_coffee_assoc" && r.status === "new" && !r.validated_at).length : 0;
-    const pertinentRows = rows.filter((r) => r.status !== "dismissed" && r.website && r.role === segment.role && !(r.source === "de_coffee_assoc" && !r.validated_at) && (!segment.match || segment.match.test(`${r.activity_code ?? ""} ${r.activity_label ?? ""} ${r.name} ${r.source}:${r.role}`)));
+    // Papel comercial (src/commercial-roles.js): conta no segmento quem tem o papel com fundamento — importador, trader
+    // ou distribuidor no de comércio; consumidor/processador no de consumo (torrefação não preenche o de importadores).
+    // Linha sem papel lido (anterior a 2026-10-27): o grupo da fonte, como antes.
+    const fits = (r) => {
+      if (!r.roles_json) return r.role === segment.role && !(r.source === "de_coffee_assoc" && !r.validated_at);
+      const roles = consolidateRoles(candidateSignals(r).signals, p.commodity);
+      if (!fitsSegment(roles, segment.role)) return false;
+      return segmentKind(segment.role) === "trade" || !segment.match || segment.match.test(`${r.activity_code ?? ""} ${r.activity_label ?? ""} ${r.source}:processor ${roles.roles.flatMap((x) => x.basis.map((b) => b.quote ?? "")).join(" ")}`);
+    };
+    const pertinentRows = rows.filter((r) => r.status !== "dismissed" && r.website && fits(r));
     // Identidades distintas no segmento (só contagem; nada é fundido): ver coverageIdentities.
     const ids = coverageIdentities(pertinentRows);
     const pertinentIds = { size: ids.confirmed };
@@ -411,7 +423,10 @@ async function persistForeign(env, actor, rid, { x, country, p, segment, v, revi
     })).id;
     reused = false;
   }
-  const cls = segment.role === "trader" ? "trader_distributor" : "possible_final_consumer";
+  // Papel comercial pelas frases do site (src/commercial-roles.js); sem frase com papel, o segmento procurado, como antes.
+  const roleSignals = (v.roleSignals ?? []).map((sg) => ({ ...sg, source: label, date: at.slice(0, 10) }));
+  const roles = consolidateRoles(roleSignals, p.commodity);
+  const cls = roles.unknown ? (segment.role === "trader" ? "trader_distributor" : "possible_final_consumer") : profileClassFor(roles);
   const co = await s(env, "SELECT size_class,(SELECT COUNT(*) FROM company_units u WHERE u.company_id=companies.id) units FROM companies WHERE id=?", companyId).first();
   const basis = `${segment.label}: atividade no site da própria empresa (${v.activity?.url ?? "decisão de revisão"}) lido em ${at.slice(0, 10)}. Indício, não prova de compra nem de importação.`;
   const hasEv = async (ref) => !!(await s(env, "SELECT 1 x FROM evidence WHERE tenant_id=? AND company_id=? AND evidence_type='self_declaration' AND reference=?", actor.tenant_id, companyId, ref).first());
@@ -419,6 +434,7 @@ async function persistForeign(env, actor, rid, { x, country, p, segment, v, revi
     s(env, "INSERT OR IGNORE INTO company_conditions(tenant_id,company_id,product_id,condition,status,updated_by) SELECT ?,?,?,c,'pending',? FROM (SELECT 'imports_from_brazil' c UNION SELECT 'buys_commodity' UNION SELECT 'consumes_as_input')", actor.tenant_id, companyId, x.product_id, actor.id),
     s(env, "INSERT OR IGNORE INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'',?,?,?,?,0,?)", crypto.randomUUID(), actor.tenant_id, companyId, p.id, cls, basis, icpStatus({ profileClass: cls, sizeBand: co?.size_class ?? null }), actor.id),
     s(env, "INSERT OR IGNORE INTO foreign_search_candidates(search_id,company_id,source_id,source_label,source_url,added_by) VALUES (?,?,NULL,?,?,?)", x.id, companyId, label, v.pages[0].url, actor.id),
+    ...roleStatements(env, actor.tenant_id, companyId, roleSignals, actor.id),
   ];
   // Declaração própria de compra ou importação: evidência PENDENTE (sinal), nunca condição confirmada.
   for (const [k, supports] of [["purchase", ["buys_commodity"]], ["import", ["imports"]]]) {

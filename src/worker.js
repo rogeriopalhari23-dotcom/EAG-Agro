@@ -360,13 +360,14 @@ async function route(request, env, rid, internalActor = null) {
   if (frs && method === "POST") return response(await decisionReview.restoreCandidates(request, env, actor, rid, frs[1]));
   const fin = path.match(/^\/api\/foreign-searches\/([^/]+)\/discovery\/([0-9a-f-]{36})$/);
   if (fin && method === "PATCH") return response(await decisionReview.investigateCandidate(request, env, actor, rid, fin[1], fin[2]));
-  const fsd = path.match(/^\/api\/foreign-searches\/([^/]+)\/(discovery|discover|discovery\/accept|discovery\/dismiss|discovery\/validate|discovery\/contacts)$/);
+  const fsd = path.match(/^\/api\/foreign-searches\/([^/]+)\/(discovery|discover|discovery\/accept|discovery\/dismiss|discovery\/validate|discovery\/contacts|discovery\/roles)$/);
   if (fsd && fsd[2] === "discovery" && method === "GET") return response(await discovery.getDiscovery(env, actor, fsd[1]));
   if (fsd && fsd[2] === "discover" && method === "POST") return response(await discovery.discover(request, env, actor, rid, fsd[1]), 201);
   if (fsd && fsd[2] === "discovery/accept" && method === "POST") return response(await discovery.accept(request, env, actor, rid, fsd[1]));
   if (fsd && fsd[2] === "discovery/dismiss" && method === "POST") return response(await discovery.dismiss(request, env, actor, rid, fsd[1]));
   if (fsd && fsd[2] === "discovery/validate" && method === "POST") return response(await discovery.validateCandidates(request, env, actor, rid, fsd[1]));
   if (fsd && fsd[2] === "discovery/contacts" && method === "POST") return response(await discovery.researchCandidateContacts(request, env, actor, rid, fsd[1]));
+  if (fsd && fsd[2] === "discovery/roles" && method === "POST") return response(await discovery.readCandidateRoles(request, env, actor, rid, fsd[1]));
   // Pessoas de compras (dois radares): pesquisa em fontes permitidas, aceite, descarte e registro manual.
   const ppl = path.match(/^\/api\/companies\/([^/]+)\/people(?:\/(research)|\/([^/]+)\/(accept|dismiss))?$/);
   if (ppl && !ppl[2] && !ppl[3] && method === "GET") return response(await people.listPeople(env, actor, ppl[1]));

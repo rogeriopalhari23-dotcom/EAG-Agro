@@ -3019,3 +3019,8 @@ details.complementary > summary {
 .destinations-status .callout {
   margin: 0;
 }
+
+/* Filtro por papel comercial: linha escondida pelo atributo hidden (o display da .row venceria o padrão). */
+.row[hidden] {
+  display: none;
+}

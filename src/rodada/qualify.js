@@ -5,9 +5,15 @@
 //  - ausência de restrição não é aceitação; restrição que conflita com a variedade configurada é exceção para análise;
 //  - falta de regra para a commodity/segmento/país vira pendência explícita, nunca adaptação silenciosa.
 // Evidência: { kind, strength, url, date, quote, value?, channelType? }
-//   kind ∈ operation | commodity_use | purchase | resale | trade | restriction | channel | activity_code
+//   kind ∈ operation | commodity_use | purchase | resale | trade | import | restriction | channel | activity_code
+//   commodity (opcional): evidência de OUTRA commodity não entra (importar uma não comprova importar outra).
 //   strength ∈ own_source | official_record | press | academic | directory | search_summary | activity_code
 
+import { consolidateRoles } from "../commercial-roles.js";
+
+// Papel comercial na taxonomia única (src/commercial-roles.js): uso → consumidor/processador, import → importador,
+// trade → trader, resale → distribuidor. Comprovado (fonte própria ou registro oficial) = atividade declarada.
+const ROLE_OF_KIND = { commodity_use: "consumer_processor", import: "importer", trade: "trader", resale: "distributor" };
 const EXPIRED = (date, maxAgeDays, now) => (maxAgeDays && date ? (Date.parse(now) - Date.parse(date)) / 86400000 > maxAgeDays : false);
 
 function level(evs, kind, config, now) {
@@ -20,7 +26,8 @@ function level(evs, kind, config, now) {
 
 // rules: { segments: { [segment]: { useKeywords, activityCodes } }, countries: { [CC]: {...} } } (vêm da configuração)
 export function assess(est, config, { now = new Date().toISOString(), registry = null } = {}) {
-  const evs = est.evidence ?? [];
+  const code = config.commodity?.code;
+  const evs = (est.evidence ?? []).filter((e) => !e.commodity || !code || e.commodity === code);
   const pending = [];
   const out = {};
   out.operation = level(evs, "operation", config, now);
@@ -32,6 +39,12 @@ export function assess(est, config, { now = new Date().toISOString(), registry =
   out.purchase = level(evs, "purchase", config, now);
   out.resale = level(evs, "resale", config, now);
   out.trade = level(evs, "trade", config, now);
+  out.import = level(evs, "import", config, now);
+  // Vários papéis ao mesmo tempo, cada um com o fundamento (o "role" abaixo continua o papel principal da rodada).
+  out.roles = consolidateRoles(Object.entries(ROLE_OF_KIND).flatMap(([kind, role]) => {
+    const l = out[{ commodity_use: "commodityUse", import: "import", trade: "trade", resale: "resale" }[kind]];
+    return l.status === "none" ? [] : l.sources.map((e) => ({ role, state: l.status === "proved" ? "declared" : "indication", ...(e.negates ? { negates: true } : {}), commodity: code ?? null, source: e.strength ?? null, url: e.url ?? null, date: e.date ?? null, quote: e.quote ?? null }));
+  }), code);
   // Papel: consumidor/processador × revendedor × trader. Processar não prova comprar de terceiros.
   out.role =
     out.trade.status === "proved" ? "trader" :

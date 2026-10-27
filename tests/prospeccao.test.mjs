@@ -224,6 +224,11 @@ test("internacional: indicadores → seleção e busca pela política (R12.7) �
   assert.ok(j.events.some((e) => e.step === "discover" && e.outcome === "ok"), "as demais fontes seguem");
   assert.ok(j.summary.registered >= 1);
   assert.ok(j.summary.exceptions >= 1, "sem identificador nem site: fila de exceções");
+  // Papel comercial lido antes do aceite (2026-10-27): perfil do diretório e site da empresa; nenhum membro do diretório
+  // é aceito como consumidor sem leitura (o defeito da avaliação de 24/10).
+  assert.ok(j.events.some((e) => e.step === "accept" && /Papel comercial lido no diretório/.test(e.message)), JSON.stringify(j.events.filter((e) => e.step === "accept")));
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM discovery_candidates WHERE source='de_coffee_assoc' AND status='accepted' AND validated_at IS NULL").get().n, 0);
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM discovery_candidates WHERE status IN ('new','accepted') AND website IS NOT NULL AND (roles_json IS NULL OR roles_json NOT LIKE '%\"site\"%')").get().n, 0, "site lido (ou tentado) uma vez");
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM campaigns WHERE status='active'").get().n, 0, "campanha nasce em rascunho");
   // R12.7 com a autorização delimitada: seleção, autorização e encaminhamento pela política (automação), sem clique.
   assert.deepEqual(actions, []);

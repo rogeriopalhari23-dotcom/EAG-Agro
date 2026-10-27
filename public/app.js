@@ -3708,12 +3708,12 @@ function companyResult(c) {
   ];
   return el(
     "div",
-    { class: "row" },
+    { class: "row", "data-roles": roleKeys(c.commercialRoles) },
     el(
       "div",
       {},
       text("strong", c.name),
-      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null),
+      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles)),
       text("small", `${why} · ${size} · ${contact}`),
       text("small", `Próximo passo: ${nextStep}`),
     ),
@@ -3728,6 +3728,7 @@ function companyResult(c) {
         c.checks?.length ? el("div", {}, text("small", "Pontos a verificar:"), el("ul", {}, ...c.checks.map((k) => el("li", {}, `${k.status === "open" ? "aberto" : k.status === "confirmed" ? "confirmado" : "descartado"}: ${k.topic}${k.note ? ` — ${k.note}` : ""}${k.resolution ? ` → ${k.resolution}` : ""} `, k.sourceUrl ? el("a", { href: k.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))) : null,
         text("small", `Porte: ${c.size ? `${c.size.label} — ${c.size.basis}, ${c.size.reference} (fonte: ${c.size.source || "sem fonte"})` : "desconhecido — pendência pesquisável"} · Atividade: ${c.activity ? `${c.activity.text} (fonte: ${c.activity.source})` : "não registrada"} · Perfil: ${c.profile ? `${c.profile.label}, ${c.profile.icpLabel}` : "não registrado"}`),
         c.website ? el("small", {}, "Site: ", el("a", { href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website)) : text("small", "Site: não registrado"),
+        roleDetails(c.commercialRoles),
         c.importEvidence.length
           ? el("div", {}, text("small", "Evidência de importação/compra (da própria empresa):"), el("ul", {}, ...c.importEvidence.map(evidenceLine)))
           : c.indications.length
@@ -3940,17 +3941,61 @@ function personForm(companyId, done) {
 
 // Descoberta por fontes gratuitas (OpenStreetMap, registros oficiais) e decisão da pessoa sobre cada candidato.
 const DISC_SIZE = { micro: "Micro/MEI", small: "Pequena", medium: "Média", medium_plus: "Média-mais" };
+// Papel comercial (src/commercial-roles.js): papéis na commodity pesquisada, estado da evidência e, recolhido, o
+// fundamento de cada um. O filtro só esconde linhas; nada é perguntado nem alterado.
+const ROLE_FILTERS = [["all", "Todos os papéis"], ["consumer_processor", "Consumidor/processador"], ["importer", "Importador"], ["trader", "Trader/comercializadora"], ["distributor", "Distribuidor/atacadista"], ["multiple", "Mais de um papel"], ["unknown", "Papel desconhecido"], ["review", "Em revisão (conflito entre fontes)"]];
+function roleKeys(r) {
+  if (!r) return "unknown";
+  const counted = (r.roles ?? []).filter((x) => x.state !== "conflict").map((x) => x.role);
+  return [...counted, r.multiple ? "multiple" : null, r.unknown ? "unknown" : null, (r.review ?? []).length ? "review" : null].filter(Boolean).join(" ");
+}
+function roleTags(r) {
+  const list = (r?.roles ?? []).map((x) => text("span", `${x.label} · ${x.stateLabel}`, x.state === "declared" ? "tag ok" : "tag warn"));
+  return list.length ? list : [text("span", "papel desconhecido", "tag warn")];
+}
+function roleDetails(r) {
+  if (!r || (!(r.roles ?? []).length && !(r.otherCommodity ?? []).length)) return null;
+  return details(
+    "Fundamento do papel comercial",
+    el(
+      "div",
+      { class: "rows" },
+      ...(r.roles ?? []).map((x) =>
+        el("div", {}, text("small", `${x.label} — ${x.stateLabel}:`), el("ul", {}, ...x.basis.map((b) => el("li", {}, `${b.negates ? "contradiz: " : ""}${b.source ?? "fonte"}${b.date ? ` (${b.date})` : ""}${b.quote ? `: "${b.quote}"` : ""} `, b.url ? el("a", { href: b.url, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))),
+      ),
+      (r.review ?? []).length ? text("small", `A revisar: ${r.review.map((x) => x.reason).join("; ")}.`) : null,
+      (r.otherCommodity ?? []).length ? text("small", `Em outra commodity (não conta aqui): ${r.otherCommodity.map((x) => `${x.label} (${x.commodity})`).join(", ")}.`) : null,
+      text("small", "Papel identificado não prova compra atual, importação do Brasil nem poder de decisão de uma pessoa.", "muted"),
+    ),
+  );
+}
+// Seletor que esconde as linhas [data-roles] do bloco que não têm o papel escolhido.
+function roleFilter(scope) {
+  const f = select("Papel comercial", "roleFilter", ROLE_FILTERS, "all");
+  const count = text("small", "", "muted");
+  f.control.addEventListener("change", () => {
+    const v = f.control.value;
+    let shown = 0;
+    for (const row of scope.querySelectorAll("[data-roles]")) {
+      row.hidden = v !== "all" && !row.dataset.roles.split(" ").includes(v);
+      if (!row.hidden) shown++;
+    }
+    count.textContent = v === "all" ? "" : `${shown} empresa(s) com este filtro`;
+  });
+  return el("div", { class: "toolbar" }, f.node, count);
+}
 function candidateRow(c, chosen) {
   const box = c.status === "new" && writable() ? el("input", { type: "checkbox", "aria-label": `Selecionar ${c.name}` }) : null;
   box?.addEventListener("change", () => (box.checked ? chosen.add(c.id) : chosen.delete(c.id)));
   return el(
     "div",
-    { class: "row" },
+    { class: "row", "data-roles": roleKeys(c.roles) },
     box,
     el(
       "div",
       {},
       text("strong", `${c.name}${c.city ? ` · ${c.city}` : ""}`),
+      el("div", { class: "tags" }, ...roleTags(c.roles)),
       text("span", c.status === "new" ? "empresa encontrada" : c.status === "accepted" ? "aceita na busca" : "descartada", c.status === "dismissed" ? "tag warn" : "tag"),
       c.possibleDuplicate ? text("span", "possível duplicata — confira", "tag warn") : null,
       c.importSignal ? text("span", c.importSignal.status === "valid" ? `EORI ${c.importSignal.eori} ativo — sinal de importação` : c.importSignal.status === "not_valid" ? "EORI não encontrado com o SIRET da sede" : "EORI não conferido", c.importSignal.status === "valid" ? "tag" : "tag warn") : text("span", "importação não verificada", "tag warn"),
@@ -3963,6 +4008,7 @@ function candidateRow(c, chosen) {
         ? text("small", `Aviso legal (${c.contactEvidence.checkedAt.slice(0, 10)}${c.contactEvidence.stale ? ", vencido" : ""}): ${c.contactEvidence.people.length ? c.contactEvidence.people.map((p) => `${p.name} (${p.title})`).join("; ") + " — representantes legais, a validar" : "sem nome publicado"}${c.contactEvidence.generalEmail ? ` · e-mail ${c.contactEvidence.generalEmail.scope === "personal" ? "pessoal" : "geral"}: ${c.contactEvidence.generalEmail.value}` : ""}`)
         : null,
       c.dismissReason ? text("small", `Descartada: ${c.dismissReason}`) : null,
+      roleDetails(c.roles),
     ),
   );
 }
@@ -4154,6 +4200,8 @@ async function discoveryPanel(x) {
     );
   wrap.append(
     text("p", d.notice, "muted"),
+    d.counts.byRole ? text("p", `Papel comercial: ${d.counts.byRole.consumer_processor} consumidor/processador · ${d.counts.byRole.importer} importador · ${d.counts.byRole.trader} trader · ${d.counts.byRole.distributor} distribuidor · ${d.counts.byRole.multiple} com mais de um papel · ${d.counts.byRole.unknown} desconhecido · ${d.counts.byRole.review} em revisão`) : null,
+    roleFilter(wrap),
     text("p", `Encontradas: ${d.counts.found} · relevantes após validação: ${d.counts.relevant} · aguardando validação: ${d.counts.awaitingValidation} · descartadas automaticamente (fora do país ou não compradoras): ${d.counts.autoDismissed} · com declaração própria de importação: ${d.counts.withImportStatement} · EORI ativo: ${d.counts.withEori} · aceitas: ${d.counts.accepted}`),
   );
   for (const [title, list] of [["Consumidoras finais, fábricas e processadoras encontradas", d.processors], ["Traders e distribuidores encontrados (prioridade secundária)", d.traders]]) {
@@ -4393,6 +4441,8 @@ async function showForeignSearch(id, preloaded) {
     ["Importadoras — perfil a confirmar", x.groups.toConfirm],
     ["Importadoras — traders e distribuidores (prioridade secundária)", x.groups.traders],
   ];
+  // Filtro por papel comercial (empresa com dois papéis aparece nos dois filtros, uma vez na lista).
+  if (totalCandidates) node.append(roleFilter(node));
   // Só grupos com empresas ocupam espaço; os vazios viram uma linha.
   for (const [title, list] of groups) if (list.length) node.append(panel(`${title} (${list.length})`, rows(list, companyResult)));
   const emptyGroups = groups.filter(([, list]) => !list.length).map(([title]) => title.replace(/^Importadoras — /, ""));
