@@ -103,6 +103,19 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
 - **Depois de carregar:** reexecute as rodadas. As unidades conciliadas seguem para a Receita com o limite da fonte; o que não couber no minuto fica adiado para a próxima execução.
 - **Página de listas do MAPA:** em 24/10/2026 pedia autenticação. A versão local de 21/07/2026, baixada em 06/10/2026, é a última conferida.
 
+## Papel comercial das empresas (desde 2026-10-27)
+
+- O Compass separa os papéis comerciais por commodity, cada um com fonte, trecho e data: consumidor/processador, importador, trader, distribuidor e desconhecido. Regra em `src/commercial-roles.js`.
+- O papel vem de quatro fontes:
+  - atividade do registro ou do mapa (indício);
+  - perfil do diretório setorial;
+  - site da própria empresa: rota `POST /api/foreign-searches/:id/discovery/roles`, em lotes, com cache de 90 dias;
+  - evidências da rodada.
+- A prospecção automática faz essa leitura sozinha antes do aceite.
+- Na tela do Radar, o filtro "Papel comercial" mostra os papéis, inclusive empresas com mais de um. Conflito entre fontes aparece como "em revisão".
+- Papel não é prova de compra nem de importação do Brasil, e não muda prioridade, ICP, ficha ou envio.
+- Migração 0051 a aplicar antes da publicação, quando houver decisão de publicar.
+
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
 Endereço workers.dev atrás do Access; fila nova com DLQ. Ordem (cada passo com autorização de Rogério; nada disso foi criado ainda):

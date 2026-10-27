@@ -4172,3 +4172,37 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Universo:** pela regra e sem consulta, 214 das 277 unidades (77%) têm CNPJ consistente na lista.
 - **Contagem corrigida no relatório da avaliação:** separadas as 172 candidatas do exterior e os 285 estabelecimentos de Goiás.
 - Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato. T11, sanções, supressões e aprovações preservadas.
+
+## 2026-10-27 — Papel comercial (importador, trader, distribuidor) no fluxo automático
+
+- **Causa:**
+  - a prospecção automática aceitava os membros do diretório alemão sem ler o perfil, então todos ficavam "processor";
+  - a validação não corrigia candidatas já aceitas;
+  - o classificador do diretório tinha um papel só;
+  - o papel estava no site da própria empresa, que o fluxo não lia;
+  - o grupo de atacado dos registros oficiais nunca era pedido.
+- **Correção:**
+  - taxonomia única (`src/commercial-roles.js`), com papéis múltiplos, fundamento por papel, atividade declarada, indício ou conflito, e filtro por commodity;
+  - leitura por frase (`src/role-signals.js`);
+  - migração 0051;
+  - nova rota `discovery/roles`;
+  - o motor lê perfil e site antes do aceite;
+  - lacuna por segmento conta por papel;
+  - Rodadas e reaproveitamento pela mesma regra;
+  - etiquetas, fundamento e filtro na tela.
+  - Prioridade, ICP, ficha, T11, sanções, supressões e aprovações sem mudança.
+- **Testes simulados:**
+  - `tests/papel-comercial.test.mjs`, 4 testes;
+  - asserções novas em `tests/prospeccao.test.mjs`;
+  - suíte completa com a ponte 666 + 2 + 37, 0 falhas;
+  - `ui-papel-comercial`, `ui-radar-identidade` e `ui-smoke` no Edge, em 1440 e 390 px.
+- **Real (6 empresas de Café–Alemanha, critério fixado antes):**
+  - 2 leituras de 6 perfis e 15 páginas, a 3ª só com o texto guardado; nenhuma busca web;
+  - os 6 perfis do diretório vieram vazios;
+  - dos 4 que a comparação de 23/10 chamou de trader: 2 com papel de comércio declarado no site (1 importador + trader, 1 trader) e 2 desconhecidos (site sem frase de papel; redirecionamento recusado);
+  - as 2 torrefações continuam consumidoras.
+  - Detalhe anônimo em `revisao-2026-10-22/PAPEL-COMERCIAL-20261027.md`; nomes só na pasta local.
+- **Contagens de Goiás:**
+  - 285 = 277 unidades com origem na importação do SIPEAGRO (base da conciliação) + 8 estabelecimentos só do mapa (9 objetos);
+  - linhas brutas do SIPEAGRO: 600, não 420. Divergência comprovada pelo log preservado e corrigida no relatório de 24/10.
+- Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato.

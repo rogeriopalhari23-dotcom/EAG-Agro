@@ -201,13 +201,13 @@ Rodada pelo fluxo real isolado, commit `01ba7b0`, sem chave da Brave, com a Rece
 | Exterior | Exceções (sem identificação suficiente ou possível repetida) | 55 = 15 + 9 + 25 + 6 |
 | Exterior | Descartadas automaticamente (Alemanha) | 3 |
 | Goiás | Estabelecimentos consolidados da rodada | 285 = 277 do SIPEAGRO + 8 do mapa |
-| Goiás | Linhas brutas que formaram esses estabelecimentos | 420 candidatas do SIPEAGRO (uma por registro em cada parte importada) + 9 objetos do mapa |
+| Goiás | Linhas brutas que formaram esses estabelecimentos | 600 candidatas do SIPEAGRO (180 + 181 + 178 + 61 nas quatro partes importadas; o valor 420 anterior divergia do log preservado — corrigido em 27/10, PAPEL-COMERCIAL-20261027.md §5) + 9 objetos do mapa |
 
 - **Ajuste por categoria:** o relatório anterior somava candidatas do exterior (172) e estabelecimentos de Goiás (285) como "457 candidatas ou unidades". São categorias diferentes, e o total foi retirado.
 - **Empresas únicas em Goiás:** não são contadas enquanto o CNPJ não é conciliado. Unidades provisórias com o mesmo nome no mesmo município ficam juntas até a conciliação as separar pelo CNPJ.
 
 **Próximas prioridades registradas** (não implementadas agora):
-- separar importadores, traders e distribuidores, inclusive no diretório alemão;
+- separar importadores, traders e distribuidores, inclusive no diretório alemão (feito em 27/10: PAPEL-COMERCIAL-20261027.md);
 - extrair canais fora da Alemanha (avisos legais de outros países);
 - identificar os responsáveis por compras com fonte;
 - conciliar as 63 unidades em exceção, que hoje dependem de pessoa;
