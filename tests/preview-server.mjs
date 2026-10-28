@@ -19,6 +19,7 @@ import { exploreTick } from "../src/prospect/explore.js";
 import { simulatedWorld, nearestMunicipality } from "./helpers/simulated-world.mjs";
 import { sources as tradeSources, keepCountries, tradeParams, driver, AGRI, rec, MDIC_ROWS } from "./helpers/trade.mjs";
 import { createPublicSiteFetch } from "../scripts/lib/public-site-fetch.mjs";
+import { simulatedSiteTransport } from "./helpers/site-transport.mjs";
 import { openBraveLedger, ledgerBudget } from "../scripts/lib/brave-ledger.mjs";
 import { monthlyCap } from "../src/web-discovery.js";
 
@@ -196,8 +197,9 @@ if (!REAL) {
   ctx.env.BRAVE_STORAGE_RIGHTS = "confirmed";
   ctx.env.BRAVE_STORAGE_REFERENCE = "Demonstração fictícia isolada, sem autorização real";
   ctx.env.BRAVE_SEARCH_API_KEY = "simulada-previa";
-  // Leitores de site na demonstração: toda a rede é simulada (sites .invalid e mundo fictício); nada sai da máquina.
-  ctx.env.WEB_SITE_FETCH = (u, init) => globalThis.fetch(u, init);
+  // Leitores de site na demonstração: transporte simulado restrito a hosts fictícios (.invalid, .example); a rede inteira
+  // é simulada. Ligado só aqui, no modo de demonstração; o modo real usa o transporte com IP validado (abaixo).
+  ctx.env.WEB_SITE_FETCH = simulatedSiteTransport();
   const prev = globalThis.fetch;
   globalThis.fetch = (u, init) => {
     const url = String(u);

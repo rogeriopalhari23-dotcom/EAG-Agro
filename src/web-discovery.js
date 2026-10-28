@@ -27,7 +27,7 @@ import { segmentsFor, VOCAB } from "./commodity-vocab.js";
 import { consolidateRoles, fitsSegment, segmentKind, profileClassFor } from "./commercial-roles.js";
 import { roleStatements } from "./company-roles.js";
 import { candidateSignals } from "./discovery.js";
-import { readSite, verifyPages, hostOf } from "./site-verification.js";
+import { readSite, verifyPages, hostOf, siteTransport, NO_SITE_TRANSPORT } from "./site-verification.js";
 import { isWebExecutor, requireWebRegistration, webRegistrationStatus } from "./web-permissions.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { addCandidates } from "./rounds.js";
@@ -301,8 +301,14 @@ export function readiness(v, identity) {
   if (identity.decision === "ambiguous") reasons.push(identity.reason);
   return { status: reasons.length ? "review" : "ready", reasons };
 }
+// Conferência dos domínios da busca web: só pelo transporte seguro. Sem ele, recusa explícita antes de qualquer consulta
+// paga e antes de ler o site (src/site-verification.js, siteTransport) — nunca "site sem resposta".
+function requireSiteTransport(env, deps) {
+  if (!siteTransport(env, deps)) fail(503, "site_transport_unavailable", `${NO_SITE_TRANSPORT} Nenhuma consulta foi feita.`);
+}
 async function verifyDomain(env, tenant, deps, { origin, iso2, commodity, segment }) {
-  const pages = await readSite(origin, deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch);
+  requireSiteTransport(env, deps);
+  const pages = await readSite(origin, siteTransport(env, deps));
   const v = verifyPages({ pages, iso2, commodity, segment });
   const identity = v.reach ? await resolveIdentity(env, tenant, iso2, v) : { decision: "new", candidates: [] };
   return { ...v, identity, ...readiness(v, identity) };
@@ -375,6 +381,7 @@ export async function foreignWebSearch(request, env, actor, rid, id, deps = {}) 
   const g = segs.find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.", { allowed: segs.map((z) => z.key) });
   if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
   const segment = segmentsFor(p.commodity).find((z) => z.key === g.key);
+  requireSiteTransport(env, deps);
   const res = await guardedSearch(env, deps, {
     at, scope: searchScope(x, g.key), scopeLimit: SCOPE_LIMIT.segment,
     params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
@@ -554,6 +561,7 @@ export async function roundWebSearch(request, env, actor, rid, id, deps = {}) {
   const segs = await roundSegments(env, r, at);
   const g = segs.find((z) => z.key === i.segment) ?? fail(422, "invalid_field", "Segmento inválido.", { allowed: segs.map((z) => z.key) });
   if (!g.allowed) fail(409, g.code, g.reason, { segment: g });
+  requireSiteTransport(env, deps);
   const res = await guardedSearch(env, deps, {
     at, scope: roundScope(r.config, g.key), scopeLimit: SCOPE_LIMIT.segment, params: { q: g.query.q, country: g.query.country, searchLang: g.query.lang, count: 20 },
     record: ({ ok, count, error }) =>

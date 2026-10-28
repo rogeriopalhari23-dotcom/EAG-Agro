@@ -10,7 +10,7 @@
 // E-mail com nome de pessoa não vira canal da empresa (pessoa é outro fluxo). Falha de leitura vira pendência concreta,
 // nunca "empresa sem contato". A finalidade é um resumo do Compass em português, com o idioma da página, e não citação.
 
-import { fetchPage, htmlText } from "./site-verification.js";
+import { fetchPage, htmlText, NO_SITE_TRANSPORT, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
 import { detectObjections } from "./contact-objection.js";
 import { robotsAllows } from "./adapters/people.js";
 
@@ -118,7 +118,9 @@ const isContactPage = (u) => /(kontakt|contact|contatt|contacto|contato|fale-con
 
 // Leitura completa do site → { status, note, pages, channels, excluded, requests, lang }.
 // status: ok | none_found | unavailable | blocked | blocked_by_robots | js_required | redirect_other_domain | invalid_site
-export async function readChannels(website, fetchImpl = fetch, { subpages = 3 } = {}) {
+export async function readChannels(website, fetchImpl, { subpages = 3 } = {}) {
+  // Sem transporte seguro (src/site-verification.js, siteTransport): nada é requisitado; pendência técnica.
+  if (!fetchImpl) return { status: NO_SITE_TRANSPORT_STATUS, note: NO_SITE_TRANSPORT, pages: [], channels: [], excluded: [], requests: 0 };
   let origin;
   try { origin = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`).origin; } catch { return { status: "invalid_site", note: "endereço do site inválido", pages: [], channels: [], excluded: [], requests: 0 }; }
   const siteHost = host(origin);

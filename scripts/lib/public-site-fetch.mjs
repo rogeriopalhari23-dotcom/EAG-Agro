@@ -15,7 +15,7 @@ export function isPublicAddress(address) {
 }
 const unsafe = () => Object.assign(new Error('Destino de rede não público.'), { code: 'unsafe_site_url' });
 export function createPublicSiteFetch({ lookup = dnsLookup, request = httpsRequest } = {}) {
-  return async (value, init = {}) => {
+  const siteFetch = async (value, init = {}) => {
     const url = publicSiteUrl(value);
     if (init.method && init.method !== 'GET') throw unsafe();
     const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
@@ -58,4 +58,7 @@ export function createPublicSiteFetch({ lookup = dnsLookup, request = httpsReque
       req.end();
     });
   };
+  // Capacidade declarada (src/site-verification.js): IP resolvido validado e fixado na conexão.
+  siteFetch.capability = 'validated_ip';
+  return siteFetch;
 }

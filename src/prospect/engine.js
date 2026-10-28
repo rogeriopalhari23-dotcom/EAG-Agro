@@ -11,7 +11,7 @@ import { SEGMENT_PRESETS } from "../rodada/segments.js";
 import { provenanceHeaders } from "../provenance.js";
 import { DEFAULT_PROFILE, POLICY_TEMPLATE, uncoveredLimitations, AMENDMENT } from "./defaults.js";
 import { readCompanySite } from "./site.js";
-import { siteTransport, hostOf, withScheme } from "../site-verification.js";
+import { siteTransport, hostOf, withScheme, NO_SITE_TRANSPORT } from "../site-verification.js";
 import { commodityLabelOf } from "../catalog-names.js";
 import { fetchAbicRoasters } from "../adapters/abic.js";
 import { nationalSources, foreignSources, inventory } from "../sources-applicable.js";
@@ -809,6 +809,11 @@ const NATIONAL = {
       if (h) namesByHost.set(h, new Set([...(namesByHost.get(h) ?? []), c.name]));
     }
     const transport = siteTransport(env, ctx.deps);
+    // Sem transporte seguro: nenhum site lido nem marcado como lido; pendência técnica (não "CNPJ não publicado").
+    if (!transport) {
+      ctx.log("conciliate", "pending", `${NO_SITE_TRANSPORT}: ${todo.length} site(s) de candidata(s) não lido(s); as candidatas seguem sem CNPJ conciliado pelo site.`);
+      return { outcome: "pending" };
+    }
     for (const [website, c] of batch) {
       const sharedBy = namesByHost.get(hostOf(withScheme(website)))?.size ?? 0;
       if (sharedBy > 1) {

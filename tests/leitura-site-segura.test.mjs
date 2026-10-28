@@ -5,11 +5,11 @@
 // redirect não é "manual". Os testes conferem a LISTA DE CONEXÕES, não só o resultado descartado.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { setup } from "./helpers/db.mjs";
+import { simulatedSiteTransport } from "./helpers/site-transport.mjs";
 import { simulatedWorld, nearestMunicipality } from "./helpers/simulated-world.mjs";
-import { createPublicSiteFetch } from "../scripts/lib/public-site-fetch.mjs";
+import { pinned, plain, hosts } from "./helpers/site-net.mjs";
 import { impressumPeople } from "../src/adapters/people.js";
 import { readCompanySite } from "../src/prospect/site.js";
 import { researchCompany } from "../src/people.js";
@@ -22,64 +22,6 @@ const page = (body) => `<html lang="de"><body>${body}</body></html>`;
 const IMPRESSUM = (name) => page(`<h1>Impressum</h1><p>Muster GmbH (fiktiv)</p><p>Geschäftsführer: ${name}</p>`);
 const OBJECTION = "<p>Die Nutzung der Kontaktdaten des Impressums zur gewerblichen Werbung ist ausdrücklich nicht erwünscht, es sei denn der Anbieter hat zuvor seine schriftliche Einwilligung erteilt oder es besteht bereits eine Geschäftsbeziehung. Der Anbieter und alle auf dieser Website genannten Personen widersprechen hiermit jeder kommerziellen Verwendung und Weitergabe ihrer Daten.</p>";
 
-const reply = (sites, host, path) => sites[`${host}${path}`] ?? { status: 404, body: "" };
-const norm = (r) => (typeof r === "string" ? { status: 200, body: r } : r);
-
-// Transporte seguro real, com resolvedor e conexão controlados. dns: host → [endereços] ou (n-ésima consulta) → [endereços].
-function pinned(sites, dns) {
-  const lookups = [], connections = [];
-  const lookup = async (host) => {
-    lookups.push(host);
-    const d = dns[host];
-    const a = typeof d === "function" ? d(lookups.filter((h) => h === host).length) : d;
-    if (!a) throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
-    return a.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
-  };
-  const request = (url, options, cb) => {
-    const req = new EventEmitter();
-    req.destroy = () => {};
-    req.end = () =>
-      options.lookup(url.hostname, {}, (err, address) => {
-        if (err) return req.emit("error", err);
-        connections.push({ host: url.hostname, path: url.pathname, address });
-        const r = norm(reply(sites, url.hostname, url.pathname));
-        const res = new EventEmitter();
-        res.statusCode = r.status;
-        res.headers = { "content-type": "text/html", ...(r.headers ?? {}) };
-        let stop = false;
-        res.destroy = () => { stop = true; };
-        cb(res);
-        queueMicrotask(() => {
-          const body = Buffer.from(r.body ?? "");
-          for (let i = 0; i < body.length && !stop; i += 65536) res.emit("data", body.subarray(i, i + 65536));
-          if (!stop) res.emit("end");
-        });
-      });
-    return req;
-  };
-  return { fetch: createPublicSiteFetch({ lookup, request }), lookups, connections };
-}
-// fetch comum: sem resolvedor próprio, conecta a qualquer host; segue redirecionamento como o fetch real.
-function plain(sites) {
-  const calls = [];
-  const f = async (input, init = {}) => {
-    let u = new URL(String(input));
-    for (let n = 0; n < 20; n++) {
-      calls.push(`${u.host}${u.pathname}`);
-      const r = norm(reply(sites, u.host, u.pathname));
-      const res = new Response(r.body ?? "", { status: r.status, headers: { "content-type": "text/html", ...(r.headers ?? {}) } });
-      if ([301, 302, 303, 307, 308].includes(r.status) && init.redirect !== "manual") {
-        u = new URL(r.headers.location, u);
-        continue;
-      }
-      Object.defineProperty(res, "url", { value: u.href });
-      return res;
-    }
-    throw new TypeError("redirect count exceeded");
-  };
-  return { fetch: f, calls };
-}
-const hosts = (list) => [...new Set(list.map((c) => (typeof c === "string" ? c.split("/")[0] : c.host)))];
 
 test("HTTPS público: aviso legal lido normalmente, no IP validado, com o número de requisições limitado", async () => {
   const sites = { "firma.example/impressum": IMPRESSUM("Max Beispiel") };
@@ -244,7 +186,7 @@ test("Cache do aviso legal: leitura anterior ao leitor seguro ou de outro host �
   }
   // Leitura do leitor seguro, no mesmo host: reaproveitada sem nova requisição ao aviso legal.
   const co = await ctx.mk("Cache válido GmbH (fiktiv)", "https://valido.example/");
-  await put("https://valido.example", { reader: "site-seguro-1", status: "ok", url: "https://valido.example/impressum", people: [{ name: "Max Beispiel", title: "Geschäftsführer" }], objections: [] });
+  await put("https://valido.example", { reader: "site-seguro-1", capability: "validated_ip", status: "ok", url: "https://valido.example/impressum", people: [{ name: "Max Beispiel", title: "Geschäftsführer" }], objections: [] });
   const { net } = await research(ctx, co, { "valido.example/": page("Start") }, { "valido.example": [PUBLIC] });
   assert.ok(!net.connections.some((c) => /impressum/.test(c.path)));
   assert.equal(ctx.impressumPeopleOf(co), 1);
@@ -295,6 +237,9 @@ test("Motor de prospecção: site da candidata que redireciona para outra entida
   const real = globalThis.fetch;
   globalThis.fetch = net;
   t.after(() => ((globalThis.fetch = real), ctx.close()));
+  // Transporte dos leitores de site: o mesmo mundo, pelo transporte simulado (só sites fictícios). O código anterior usava
+  // deps.fetch (net, que segue redirecionamento como o fetch real).
+  ctx.env.WEB_SITE_FETCH = simulatedSiteTransport(net);
   for (const sid of ["source-ofac-sdn", "source-cgu-ceis", "source-cgu-cnep"]) {
     const v = await ctx.api(`/api/sanctions/sources/${sid}/versions`, "POST", { contentHash: createHash("sha256").update(sid).digest("hex"), recordCount: 1, downloadedAt: new Date().toISOString() });
     await ctx.api(`/api/sanctions/versions/${v.data.id}/entries`, "POST", { entries: [{ primaryName: "Nome Sem Relação (fictício)" }] });

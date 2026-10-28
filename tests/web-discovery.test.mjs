@@ -111,13 +111,13 @@ test("orçamento: reserva atômica (simultâneas), desconta o consumo já regist
   assert.equal(wd.monthlyCap({ BRAVE_MONTHLY_CAP: "5000" }), 900);
   await freeSourcesRun(env, searchId);
   const calls = [];
-  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([], calls), now: () => AT }), (e) => e.code === "web_search_budget_exhausted");
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([], calls), siteFetch: sites({}), now: () => AT }), (e) => e.code === "web_search_budget_exhausted");
   assert.equal(calls.length, 0);
   assert.equal(usedRow(DB, `brave:search:${searchId}:trader`), 0, "limite do segmento devolvido quando o mensal recusa");
   env.BRAVE_MONTHLY_CAP = "900";
   let n = 0;
   const flaky = async () => { n++; return new Response("{}", { status: 503 }); };
-  const web = () => wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: flaky, now: () => AT });
+  const web = () => wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: flaky, siteFetch: sites({}), now: () => AT });
   await assert.rejects(web(), (e) => e.code === "web_search_unavailable" && /contada no orçamento/.test(e.message));
   await assert.rejects(web(), (e) => e.code === "web_search_unavailable");
   await assert.rejects(web(), (e) => e.code === "web_search_scope_limit");
@@ -129,7 +129,7 @@ test("executor único: sem a marca do executor a busca web fica desligada e não
   const { env, DB, searchId } = await world(t, { executor: false });
   env.BRAVE_SEARCH_API_KEY = "chave-presente-em-outro-processo";
   await freeSourcesRun(env, searchId);
-  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([]) }), (e) => e.code === "web_search_not_configured");
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), env, admin, "rid", searchId, { fetch: brave([]), siteFetch: sites({}) }), (e) => e.code === "web_search_not_configured");
   assert.equal(usedRow(DB), 0);
 });
 
@@ -330,6 +330,6 @@ test("consulta registrada (tipo, custo, chamadas) e falhas da Brave: 402 sem cr�
   assert.match(src.query_text, /Rohkaffee Import Großhandel \(país DE, idioma de\)/);
   const nb = await world(t);
   await freeSourcesRun(nb.env, nb.searchId);
-  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), nb.env, admin, "rid", nb.searchId, { fetch: async () => new Response("{}", { status: 402 }), now: () => AT }), (e) => e.code === "web_search_no_balance");
+  await assert.rejects(wd.foreignWebSearch(req({ segment: "trader" }), nb.env, admin, "rid", nb.searchId, { fetch: async () => new Response("{}", { status: 402 }), siteFetch: sites({}), now: () => AT }), (e) => e.code === "web_search_no_balance");
   assert.equal(nb.DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_sources WHERE source_label=? AND note LIKE 'FALHA:%'").get(wd.WEB_LABEL).n, 1);
 });

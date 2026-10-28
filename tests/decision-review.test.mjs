@@ -40,7 +40,7 @@ test("Revisão para decisão: decisões, textos lado a lado e dez candidatas a p
     if (x.pathname === "/impressum") return new Response("<h1>Impressum</h1><p>Geschäftsführer: Anna Beispiel</p><p>E-Mail: info@x.example</p>", { status: 200 });
     return new Response("nope", { status: 404 });
   };
-  await researchCandidateContacts(req({}), env, admin, "rid", searchId, { fetch: site });
+  await researchCandidateContacts(req({}), env, admin, "rid", searchId, { fetch: site, siteFetch: site });
   let r = (await api(`/api/foreign-searches/${searchId}/review`)).data;
   assert.equal(r.decisions.commercialValidation.status, "pendente");
   assert.match(r.decisions.commercialValidation.phrase, /café verde em grão, não torrado e não descafeinado \(SH 0901\.11\)/);

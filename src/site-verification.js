@@ -147,26 +147,37 @@ const SUB = /href="([^"#]*(impressum|imprint|legal|aviso-legal|mentions|note-leg
 // Comparação de host explícita: o mesmo nome, sem distinção de maiúsculas e sem UM "www." inicial. Subdomínio, domínio-pai
 // ou nome que apenas contém o original são outros hosts.
 export const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
-// Transporte dos leitores de sites corporativos, por ambiente:
-//  - executor local (prévia em Node): env.WEB_SITE_FETCH, que resolve uma vez, recusa endereço não público (IPv4 e IPv6,
-//    inclusive mapeados) e conecta ao IP validado (scripts/lib/public-site-fetch.mjs);
-//  - Worker publicado: o fetch da plataforma. O Worker não vê o IP resolvido nem o conectado: valem só as regras da URL e
-//    dos redirecionamentos (fetchPage); a validação do IP fica pendente nesse ambiente;
-//  - ambiente local sem esse transporte (ex.: wrangler dev, que roda na máquina e alcança a rede local): nenhum (null) —
-//    a leitura é recusada, sem tentativa com o fetch comum.
-// deps.siteFetch / deps.fetch: injeção dos testes e do motor (mesmo transporte já escolhido por quem chama).
+// Política única de transporte dos leitores de sites corporativos (aviso legal, conciliação, pessoas, canais, papel
+// comercial e conferência da busca web). APIs públicas com contrato próprio (BrasilAPI, Receita, diretórios, mapa) não
+// passam por aqui.
+//  - Executor local (prévia em Node): env.WEB_SITE_FETCH (scripts/lib/public-site-fetch.mjs), que resolve uma vez, recusa
+//    endereço não público (IPv4 e IPv6, inclusive mapeados) e conecta ao IP validado. Capacidade "validated_ip".
+//  - Worker publicado e qualquer ambiente sem esse transporte (ex.: wrangler dev): nenhum (null). O fetch do Worker resolve
+//    o nome de novo e não expõe o IP conectado; a documentação da plataforma não garante a recusa de nome que resolve para
+//    endereço privado (o bloqueio documentado é dos sockets TCP). Sem garantia equivalente, a leitura fica indisponível,
+//    antes de qualquer requisição, e nunca cai no fetch comum.
+//  - deps.siteFetch: transporte passado pelo código (testes, demonstração). Nenhuma rota repassa campo da requisição para cá.
 export function siteTransport(env, deps = {}) {
-  return deps.siteFetch ?? env?.WEB_SITE_FETCH ?? deps.fetch ?? (env?.ENVIRONMENT === "local" ? null : fetch);
+  return deps.siteFetch ?? env?.WEB_SITE_FETCH ?? null;
 }
+// Capacidade do transporte usada numa leitura, gravada com o resultado: "validated_ip" (IP validado e fixado),
+// "simulated" (demonstração, só sites fictícios) ou "unspecified" (transporte sem declaração, ex.: testes).
+export const transportCapability = (f) => (f ? f.capability ?? "unspecified" : null);
+// Resultado guardado só é reaproveitado se a leitura teve IP validado ou a mesma capacidade do transporte atual. Leitura
+// sem capacidade registrada (anterior a esta regra, feita pelo fetch comum) não é reaproveitada: é lida de novo.
+export const reusableCapability = (stored, current) => stored === "validated_ip" || (!!stored && stored === current);
 // Site registrado sem esquema ("empresa.com.br") é lido como https; o esquema informado é mantido (http é recusado depois).
 export const withScheme = (website) => (/^https?:\/\//i.test(String(website ?? "")) ? String(website) : `https://${website}`);
-export const NO_SITE_TRANSPORT = "leitura de site indisponível neste ambiente local: falta o transporte que valida e fixa o IP resolvido (use a prévia local)";
+export const NO_SITE_TRANSPORT = "leitura de site indisponível neste ambiente: falta o transporte que valida e fixa o IP resolvido (pendência técnica, não ausência de dados)";
+export const NO_SITE_TRANSPORT_STATUS = "unavailable_here";
 // Leitor seguro de uma página (endereço público, redirecionamento só no mesmo domínio, limite de tamanho), também usado
 // pela extração de canais (src/channel-extraction.js).
 export async function fetchPage(url, fetchImpl) {
   return get(url, fetchImpl);
 }
 async function get(url, fetchImpl) {
+  // Sem transporte seguro: nenhuma requisição (pendência técnica, src/site-verification.js siteTransport).
+  if (!fetchImpl) return { url, status: 0, text: "", html: "", error: NO_SITE_TRANSPORT_STATUS };
   try {
     const home = publicSiteUrl(url);
     let current = home;
@@ -206,7 +217,7 @@ async function get(url, fetchImpl) {
   }
 }
 // origin = https://domínio/ (só a página inicial e links internos dela; nunca o link profundo do resultado de busca).
-export async function readSite(origin, fetchImpl = fetch, { subpages = 2 } = {}) {
+export async function readSite(origin, fetchImpl, { subpages = 2 } = {}) {
   const home = await get(origin, fetchImpl);
   const pages = [home];
   const host = hostOf(origin);

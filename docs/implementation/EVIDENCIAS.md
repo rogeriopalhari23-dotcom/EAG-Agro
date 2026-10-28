@@ -4444,3 +4444,53 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - as pessoas `source_kind='impressum'` cujo `source_url` tem host diferente do site da empresa (o código fazia isso desde 28/09, já em produção);
   - os CNPJs conciliados pelo site (`source: company-site`) de candidatas cujo site redireciona.
 - Nenhuma publicação, produção, migração remota, Brave, consulta paga, contato, alteração da ponte em execução ou pacote novo.
+
+## 2026-10-28 — Política única de transporte para todos os leitores de sites corporativos
+
+- **Escopo:** fechar a lacuna registrada no A3/A4. Pessoas, canais, papel comercial e a conferência da busca web ainda podiam usar o fetch comum. A1, A3 e A4 seguem como estavam. A2, A5, A6, A7 e os inconclusivos continuam abertos.
+- **Leitores mapeados**, todos agora em `siteTransport` (`src/site-verification.js`):
+  - aviso legal: `src/people.js` e `src/discovery.js`;
+  - conciliação: `src/prospect/engine.js`;
+  - pessoas do site oficial: `src/people.js`;
+  - canais: `src/company-channels.js`;
+  - papel comercial: `src/discovery.js`;
+  - conferência da busca web: `src/web-discovery.js`.
+
+  As APIs com contrato próprio ficam fora: BrasilAPI, Receita, diretórios, mapa e comércio exterior.
+- **Política:**
+  - só o transporte seguro do ambiente (`env.WEB_SITE_FETCH`) ou um transporte passado pelo código (`deps.siteFetch`);
+  - sem ele, a leitura é recusada antes de qualquer requisição (`unavailable_here`), sem fetch comum;
+  - os leitores não têm mais `fetch` como padrão implícito;
+  - `fetchPage` também recusa sem transporte.
+- **Worker:** consultei a documentação oficial da Cloudflare pelo Context7. Ela traz:
+  - fetch para IP literal não suportado;
+  - recusa de `localhost` e de rede privada documentada só para sockets TCP;
+  - `global_fetch_strictly_public`, que trata do roteamento da própria zona;
+  - roteamento para rede privada oferecido como recurso.
+
+  Não há garantia equivalente à do IP validado e fixado. **Comportamento previsto no Worker:** os leitores de site ficam indisponíveis. Não foi verificado no Worker, e nada foi publicado.
+- **Capacidade registrada com o resultado:**
+  - `validated_ip` (transporte de `scripts/lib/public-site-fetch.mjs`), `simulated` (demonstração) ou `unspecified` (testes);
+  - fica no aviso legal (cache), nas fontes da pesquisa de pessoas, em cada página da pesquisa de canais e no cache do papel comercial;
+  - **reaproveitamento:** só de resultado com IP validado ou com a mesma capacidade do transporte atual. Resultado sem capacidade registrada (lido pelo fetch comum) é lido de novo; nada é apagado.
+- **Interpretação dos resultados:**
+  - pessoas: fonte `unavailable_here`, com a pesquisa vencida na hora para ser refeita;
+  - estado do comprador: "pesquisa incompleta", nunca "nenhuma pessoa". `INCOMPLETE_SOURCE` agora inclui `unreachable`, `unavailable_here`, `other_domain`, `shared_site` e `invalid_site`;
+  - canais: nada é gravado, e a empresa continua "não pesquisada";
+  - papel comercial e contatos: `pending`, sem candidata marcada como lida;
+  - conciliação: etapa `pending`;
+  - busca web: `503 site_transport_unavailable` antes da consulta paga, sem reserva no orçamento.
+- **Demonstração:** o transporte simulado (`tests/helpers/site-transport.mjs`) aceita só hosts `.invalid` e `.example`. Ele é ligado só pelo código da prévia em demonstração e dos testes. Campos da requisição não o ligam (testado).
+- **Testes:** `tests/leitores-site-transporte.test.mjs` (17), pelas rotas reais e com o transporte do ambiente. Por leitor:
+  - transporte seguro, com IP público conectado;
+  - sem transporte: nenhuma chamada, nada gravado, pendência;
+  - nome com IP privado: nenhuma conexão;
+  - cache sem capacidade: lido de novo.
+
+  Também cobrem a demonstração isolada, a busca web recusada antes da consulta paga e o motor sem transporte.
+
+  Os testes antigos passaram a ligar o transporte explicitamente, sem mudar asserções. A exceção é o cache válido em `leitura-site-segura`, que agora declara a capacidade.
+- **Contraprova** no código anterior: 9 falham pelo acesso de rede (chamada ao site pelo fetch comum, cache reaproveitado, consulta paga sem recusa, sites lidos pelo motor). O caso dos contatos das candidatas já estava protegido pelo A3; ali só muda a pendência explícita.
+- **Suíte:** `npm run check` com 715 + 2 + 46, sem falhas. Navegador não executado: a interface não mudou. Os novos estados aparecem com o código e a nota, sem rótulo traduzido (limitação).
+- **Impacto numa futura publicação:** pesquisa de pessoas pelo site e pelo aviso legal, canais, papel comercial pelo site, conciliação pelo site e conferência da busca web ficariam indisponíveis no Worker até existir transporte com garantia equivalente. Continuariam as fontes oficiais, o cadastro, as fichas e o envio.
+- Nenhuma publicação, produção, migração remota, alteração da ponte em uso, consulta comercial, Brave, gasto ou contato.

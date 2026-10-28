@@ -12,6 +12,7 @@ import { statement as s, commit, company, auditStatement, now } from "./store.js
 import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { classifyResult } from "./adapters/brave.js";
+import { siteTransport, transportCapability, reusableCapability, NO_SITE_TRANSPORT, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
 import { readChannels, PURPOSES, KIND_LABEL, purposeBasis, channelStatus, RESEARCH_LABEL } from "./channel-extraction.js";
 import { recordObjections, objectionsFor, dataUseBlocked } from "./objections.js";
 
@@ -39,7 +40,12 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
   const tenant = actor.tenant_id;
   const site = officialSite(c.website);
   const prev = await s(env, "SELECT * FROM channel_research WHERE tenant_id=? AND company_id=?", tenant, c.id).first();
-  if (prev && prev.refresh_after > at && (prev.origin ?? null) === (site ?? null)) return { companyId: c.id, status: prev.status, reused: true, added: 0, updated: 0, missing: 0, requests: 0 };
+  const transport = siteTransport(env, deps);
+  const capability = transportCapability(transport);
+  // Leitura anterior só é reaproveitada se as páginas lidas registram capacidade de transporte compatível (IP validado ou a
+  // mesma do transporte atual). Sem página lida (sem site, inválido, compartilhado), nada depende do transporte.
+  const trusted = (row) => JSON.parse(row.pages_json || "[]").every((pg) => reusableCapability(pg.transport, capability));
+  if (prev && prev.refresh_after > at && (prev.origin ?? null) === (site ?? null) && trusted(prev)) return { companyId: c.id, status: prev.status, reused: true, added: 0, updated: 0, missing: 0, requests: 0 };
   if (dataUseBlocked(await objectionsFor(env, tenant, c.id)).company) return { companyId: c.id, status: "objection", reused: false, added: 0, updated: 0, missing: 0, requests: 0, note: "oposição declarada ao uso comercial dos dados: canais não lidos nem cadastrados" };
   let r;
   if (!site) r = { status: c.website ? "invalid_site" : "no_site", note: c.website ? "o site registrado não é um site de empresa utilizável (mapa, diretório, rede social ou endereço inválido)" : "empresa sem site oficial registrado", pages: [], channels: [], excluded: [], requests: 0 };
@@ -48,8 +54,12 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
     const others = (await s(env, "SELECT id,website FROM companies WHERE tenant_id=? AND id<>? AND website IS NOT NULL", tenant, c.id).all()).results.filter((o) => hostOf(o.website) === h);
     r = others.length
       ? { status: "shared_site", note: `o mesmo site está registrado em ${others.length} outra(s) empresa(s) cadastrada(s): canal do grupo não é atribuído automaticamente a cada uma`, pages: [], channels: [], excluded: [], requests: 0 }
-      : await readChannels(site, deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch);
+      : await readChannels(site, transport);
   }
+  // Sem transporte seguro: nada foi lido; nada é gravado (nem situação nova, nem canal) — pendência técnica, não "sem canal".
+  if (r.status === NO_SITE_TRANSPORT_STATUS)
+    return { companyId: c.id, status: NO_SITE_TRANSPORT_STATUS, pending: true, reused: false, added: 0, updated: 0, missing: 0, requests: 0, note: NO_SITE_TRANSPORT };
+  r.pages = (r.pages ?? []).map((pg) => ({ ...pg, transport: capability }));
   if (r.objections?.length || (r.pages ?? []).length)
     await recordObjections(env, actor, rid, c, r.objections ?? [], { okUrls: (r.pages ?? []).filter((p) => p.status === 200).map((p) => p.url), at });
   // Leitura interrompida pela oposição ao uso dos dados: só a cláusula foi registrada; nenhum canal, nenhuma situação nova.

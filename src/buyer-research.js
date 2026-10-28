@@ -126,13 +126,16 @@ export { FUNCTIONS };
 
 // Situação da empresa para a tela: o melhor nível entre as pessoas, para a commodity pedida, ou o estado da pesquisa.
 const ORDER = ["purchasing_commodity", "purchasing_related", "commercial_commodity", "commercial_related", "purchasing_unknown_scope", "commercial_or_purchasing_unknown_scope", "purchasing_other", "possible_match"];
+export const INCOMPLETE_SOURCE = new Set(["unavailable", "blocked", "blocked_by_robots", "js_required", "redirect_other_domain", "inaccessible", "unreachable", "unavailable_here", "other_domain", "shared_site", "invalid_site"]);
 export function companyBuyerStatus({ evidence = [], research = null, commodity = null }) {
   const byPerson = new Map();
   for (const e of evidence) (byPerson.get(e.person_id) ?? byPerson.set(e.person_id, []).get(e.person_id)).push(e);
   const levels = [...byPerson.values()].map((rows) => personReading(rows, { commodity }).level);
   const best = ORDER.find((l) => levels.includes(l)) ?? null;
   const sources = research ? JSON.parse(research.sources_json || "[]") : [];
-  const incomplete = sources.some((x) => ["unavailable", "blocked", "blocked_by_robots", "js_required", "redirect_other_domain", "inaccessible"].includes(x.status));
+  // Fonte não lida por falha, recusa, falta de transporte seguro, outro domínio ou site compartilhado: pesquisa incompleta
+  // (pendência), nunca "nenhuma pessoa".
+  const incomplete = sources.some((x) => INCOMPLETE_SOURCE.has(x.status));
   const state = best ?? (!research ? "not_researched" : incomplete ? "incomplete" : "none");
   const LABEL = { ...LEVEL_LABEL, none: "nenhuma pessoa com cargo publicado nas fontes lidas", incomplete: "pesquisa de pessoas incompleta (fonte indisponível)", not_researched: "responsáveis por compras ainda não pesquisados" };
   return { state, label: LABEL[state], people: byPerson.size, purchasing: levels.filter((l) => l === "purchasing_commodity" || l === "purchasing_unknown_scope").length, commercial: levels.filter((l) => l.startsWith("commercial_")).length };

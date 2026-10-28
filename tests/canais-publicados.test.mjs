@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "./helpers/db.mjs";
+import { simulatedSiteTransport } from "./helpers/site-transport.mjs";
 import { extractFromPage, readChannels, PURPOSES, RESEARCH_LABEL, KIND_LABEL, purposeBasis, channelStatus } from "../src/channel-extraction.js";
 import { researchChannels, channelsView } from "../src/company-channels.js";
 
@@ -130,6 +131,8 @@ test("lote pela rota: site que publica o mesmo CNPJ vira o site da empresa nacio
   const calls = { n: 0 };
   globalThis.fetch = site({ "racoes.example/": page(`<p>Compras: compras@racoes.example</p><p>Fale conosco: contato@racoes.example</p>`, "pt-BR") }, calls);
   t.after(() => (globalThis.fetch = real));
+  // Pela rota, só vale o transporte do ambiente: simulado, restrito a sites fictícios.
+  ctx.env.WEB_SITE_FETCH = simulatedSiteTransport();
   const r = (await api("/api/channels/research-batch", "POST", { sites: [{ companyId: id, website: "https://racoes.example/" }] })).data;
   assert.deepEqual([r.researched, r.byStatus.ok], [1, 1]);
   assert.equal(DB.raw.prepare("SELECT website FROM companies WHERE id=?").get(id).website, "https://racoes.example/");

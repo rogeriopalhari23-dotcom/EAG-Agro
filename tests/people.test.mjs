@@ -83,6 +83,8 @@ async function world(t) {
   const acc = await ctx.api(`/api/foreign-searches/${searchId}/discovery/accept`, "POST", { ids: disc.processors.map((c) => c.id) });
   return { ...ctx, searchId, companyIds: acc.data.results.map((r) => r.companyId) };
 }
+// Mesmo fake como API e como transporte dos leitores de site (src/site-verification.js, siteTransport).
+const both = (f) => ({ fetch: f, siteFetch: f });
 const site = (pages, calls = []) => async (u) => {
   calls.push(String(u));
   const path = new URL(String(u)).pathname;
@@ -95,11 +97,11 @@ test("Pesquisa de pessoas: empresa aderente, até 3, sem duplicar, reaproveita d
   const calls = [];
   const pages = { "/robots.txt": "User-agent: *\nDisallow: /intern", "/impressum": IMP_BM.replace(" | ", "</p><p>") };
   const at = "2026-10-11T10:00:00.000Z";
-  const r = await researchCompany(req(), env, admin, "rid", kr, { fetch: site(pages, calls), now: at });
+  const r = await researchCompany(req(), env, admin, "rid", kr, { ...both(site(pages, calls)), now: at });
   assert.equal(r.added, 2);
   assert.equal(DB.raw.prepare("SELECT refresh_after FROM people_research WHERE company_id=?").get(kr).refresh_after, "2027-04-09T10:00:00.000Z", "Impressum: 180 dias");
   assert.equal(calls.length, 4, "aviso legal: robots + aviso legal; site oficial (2026-10-27): robots + página inicial (indisponível aqui) — nada além do necessário");
-  const again = await researchCompany(req(), env, admin, "rid", kr, { fetch: site(pages, calls), now: "2026-11-01T00:00:00.000Z" });
+  const again = await researchCompany(req(), env, admin, "rid", kr, { ...both(site(pages, calls)), now: "2026-11-01T00:00:00.000Z" });
   assert.equal(again.reused, true);
   assert.equal(calls.length, 4, "dentro do prazo não consulta de novo");
   const row = DB.raw.prepare("SELECT * FROM person_candidates LIMIT 1").get();
@@ -118,11 +120,11 @@ test("Pesquisa de pessoas: empresa aderente, até 3, sem duplicar, reaproveita d
   // Vencido: depois de 180 dias o cargo aparece como desatualizado e a pesquisa volta a rodar.
   v = await listPeople(env, admin, kr, { now: "2027-06-01T00:00:00.000Z" });
   assert.equal(v.people[0].stale, true);
-  const redo = await researchCompany(req(), env, admin, "rid", kr, { fetch: site(pages, calls), now: "2027-06-01T00:00:00.000Z" });
+  const redo = await researchCompany(req(), env, admin, "rid", kr, { ...both(site(pages, calls)), now: "2027-06-01T00:00:00.000Z" });
   assert.equal(redo.reused, false);
   assert.equal(redo.added, 0, "mesmas pessoas não duplicam");
   // Lote da busca: só a outra empresa aderente, ainda não pesquisada.
-  const batch = await researchSearchBatch(req(), env, admin, "rid", searchId, { fetch: site({}), now: "2027-06-01T00:00:00.000Z" });
+  const batch = await researchSearchBatch(req(), env, admin, "rid", searchId, { ...both(site({})), now: "2027-06-01T00:00:00.000Z" });
   assert.equal(batch.researched, 1);
   assert.equal(batch.remaining, 0);
   assert.equal(batch.results[0].sources[0].status, "not_found");
@@ -131,7 +133,7 @@ test("Pesquisa de pessoas: empresa aderente, até 3, sem duplicar, reaproveita d
 test("Aceitar vira contato (só e-mail pessoal publicado); estados cargo verificado e decisor confirmado; manual exige fonte", async (t) => {
   const { env, api, DB, companyIds } = await world(t);
   const [kr, bw] = companyIds;
-  await researchCompany(req(), env, admin, "rid", kr, { fetch: site({ "/impressum": IMP_BM.replace(" | ", "</p><p>") }) });
+  await researchCompany(req(), env, admin, "rid", kr, { ...both(site({ "/impressum": IMP_BM.replace(" | ", "</p><p>") })) });
   let v = (await api(`/api/companies/${kr}/people`)).data;
   const [nat, yul] = [v.people.find((p) => p.name.startsWith("Natalia")), v.people.find((p) => p.name.startsWith("Yulia"))];
   const a = await api(`/api/companies/${kr}/people/${nat.id}/accept`, "POST", {});
@@ -171,7 +173,7 @@ test("Triagem: empresa sem perfil não é pesquisada; micro, grande/grupo e trad
   const [a, b] = companyIds;
   DB.raw.prepare("DELETE FROM buyer_profiles WHERE company_id=?").run(a);
   const calls = [];
-  const r = await researchCompany(req(), env, admin, "rid", a, { fetch: site({}, calls) });
+  const r = await researchCompany(req(), env, admin, "rid", a, { ...both(site({}, calls)) });
   assert.equal(r.skipped, true);
   assert.match(r.reason, /sem perfil comprador/);
   assert.equal(calls.length, 0);
@@ -179,7 +181,7 @@ test("Triagem: empresa sem perfil não é pesquisada; micro, grande/grupo e trad
   for (const st of ["out_small", "out_giant", "out_trader"]) {
     DB.raw.prepare("UPDATE buyer_profiles SET icp_status=? WHERE company_id=?").run(st, b);
     DB.raw.prepare("DELETE FROM people_research WHERE company_id=?").run(b);
-    const x = await researchCompany(req(), env, admin, "rid", b, { fetch: site({}) });
+    const x = await researchCompany(req(), env, admin, "rid", b, { ...both(site({})) });
     assert.notEqual(x.skipped, true, st);
   }
 });
@@ -206,7 +208,7 @@ test("Triagem na busca: prioridade secundária, descarte por empresa/produto com
   assert.ok(s.humanSteps.some((h) => /2 ponto\(s\) a verificar/.test(h)));
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM companies WHERE id=?").get(bw).n, 1, "empresa preservada");
   // Lote de pessoas: descartada fica de fora.
-  const batch = await researchSearchBatch(req(), env, admin, "rid", searchId, { fetch: site({}) });
+  const batch = await researchSearchBatch(req(), env, admin, "rid", searchId, { ...both(site({})) });
   assert.deepEqual(batch.results.map((r) => r.companyId), [kr]);
   assert.equal(batch.remaining, 0);
   // Conclusão do ponto exige texto; volta da descartada fica no histórico de auditoria.
@@ -234,8 +236,10 @@ test("Contatos das candidatas: aviso legal lido antes do aceite, guardado cifrad
   await discover(req({ source: "osm" }), ctx.env, admin, "rid", searchId, { fetch: async () => new Response(JSON.stringify({ elements }), { status: 200 }) });
   const calls = [];
   const pages = { "/impressum": IMP_BM.replace(" | ", "</p><p>") };
+  // Transporte deste ambiente (a tela só mostra cache lido com capacidade compatível com ele).
+  ctx.env.WEB_SITE_FETCH = site(pages, []);
   const { researchCandidateContacts } = await import("../src/discovery.js");
-  const r = await researchCandidateContacts(req({}), ctx.env, admin, "rid", searchId, { fetch: site(pages, calls) });
+  const r = await researchCandidateContacts(req({}), ctx.env, admin, "rid", searchId, { ...both(site(pages, calls)) });
   assert.deepEqual([r.checked, r.reusedFromCache, r.withPeople], [1, 0, 1]);
   const raw = ctx.DB.raw.prepare("SELECT result_json FROM research_cache WHERE source='impressum'").get().result_json;
   assert.doesNotMatch(raw, /Natalia|Konstantinova/, "nomes cifrados no cache");
@@ -248,7 +252,7 @@ test("Contatos das candidatas: aviso legal lido antes do aceite, guardado cifrad
   // Depois do aceite, a pesquisa de pessoas reaproveita o cache (nenhuma requisição nova).
   const acc = await ctx.api(`/api/foreign-searches/${searchId}/discovery/accept`, "POST", { ids: [cand.id] });
   const after = [];
-  await researchCompany(req(), ctx.env, admin, "rid", acc.data.results[0].companyId, { fetch: site(pages, after) });
+  await researchCompany(req(), ctx.env, admin, "rid", acc.data.results[0].companyId, { ...both(site(pages, after)) });
   assert.equal(after.filter((u) => /impressum/.test(u)).length, 0, "aviso legal reaproveitado do cache; só o site oficial (pessoas com cargo, 2026-10-27) é lido");
 });
 

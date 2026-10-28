@@ -15,7 +15,7 @@ import { decryptPii } from "./crypto.js";
 import { consolidateRoles, mergeSignals, profileClassFor, activitySignal, rolesSummary } from "./commercial-roles.js";
 import { roleStatements, syncAutomatedProfile } from "./company-roles.js";
 import { roleSignalsFromText } from "./role-signals.js";
-import { readSite, siteTransport } from "./site-verification.js";
+import { readSite, siteTransport, transportCapability, reusableCapability, NO_SITE_TRANSPORT } from "./site-verification.js";
 
 const SYSTEM_ID = "system-discovery";
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
@@ -95,7 +95,7 @@ export async function getDiscovery(env, actor, id) {
     }
     const hit = JSON.parse(await decryptPii(row.result_json, env));
     // Leitura anterior ao leitor seguro ou de outro host: não é mostrada como evidência da candidata (revalidar).
-    if (!usableImpressum(hit, siteOrigin(c.website))) {
+    if (!usableImpressum(hit, siteOrigin(c.website), transportCapability(siteTransport(env)))) {
       c.contactEvidence = null;
       continue;
     }
@@ -524,6 +524,8 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
   const f = siteTransport(env, deps);
   const at = deps.now?.() ?? now();
   const rows = (await s(env, "SELECT id,name,website FROM discovery_candidates WHERE search_id=? AND status='new' AND website IS NOT NULL ORDER BY name", x.id).all()).results;
+  // Sem transporte seguro: nada é lido nem gravado; pendência técnica (não "sem pessoas").
+  if (!f) return { checked: 0, reusedFromCache: 0, requests: 0, withPeople: 0, remaining: new Set(rows.map((c) => siteOrigin(c.website)).filter(Boolean)).size, pending: NO_SITE_TRANSPORT };
   let checked = 0, reused = 0, requests = 0, withPeople = 0;
   const stmts = [];
   const seen = new Set();
@@ -531,7 +533,7 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
     const origin = siteOrigin(c.website);
     if (!origin || seen.has(origin)) continue;
     seen.add(origin);
-    if (await cachedImpressum(env, origin, at)) {
+    if (await cachedImpressum(env, origin, at, transportCapability(f))) {
       reused++;
       continue;
     }
@@ -561,9 +563,12 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
   const limit = Math.min(Math.max(Number(i?.limit) || 10, 1), 25);
   const at = deps.now?.() ?? now();
   const commodity = await commodityOf(env, actor.tenant_id, x);
-  const siteFetch = deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch;
+  const siteFetch = siteTransport(env, deps);
+  const capability = transportCapability(siteFetch);
   const rows = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND status IN ('new','accepted') AND website IS NOT NULL ORDER BY status='accepted', name", x.id).all()).results;
   const todo = rows.filter((r) => siteOrigin(r.website) && !candidateSignals(r).read.site);
+  // Sem transporte seguro: nenhuma leitura, nenhum sinal, nenhuma candidata marcada como lida — pendência técnica.
+  if (!siteFetch) return { read: 0, fetchedSites: 0, pages: 0, reusedFromCache: 0, withRoles: 0, remaining: todo.length, pending: NO_SITE_TRANSPORT };
   const batch = todo.slice(0, limit);
   let fetchedSites = 0, pages = 0, reused = 0, withRoles = 0;
   const stmts = [];
@@ -571,6 +576,8 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
     const origin = siteOrigin(c.website);
     const key = `${origin}|${commodity}`;
     let hit = await cached(env, "site_roles", key, at);
+    // Cache sem capacidade de transporte compatível (leitura pelo fetch comum ou outro transporte): lido de novo.
+    if (hit && !reusableCapability(hit.capability, capability)) hit = null;
     if (hit) reused++;
     else {
       const read = await readSite(`${origin}/`, siteFetch);
@@ -579,7 +586,7 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
       const reach = read.some((p) => (p.text ?? "").trim().length > 200);
       const names = [c.name, c.legal_name_hint].filter(Boolean);
       const signals = reach ? read.flatMap((p) => roleSignalsFromText(p.text ?? "", { commodity, names }).map((sg) => ({ ...sg, url: p.url }))) : [];
-      hit = { reach, signals, pages: read.map((p) => ({ url: p.url, status: p.status, error: p.error ?? null })), checkedAt: at };
+      hit = { reach, signals, pages: read.map((p) => ({ url: p.url, status: p.status, error: p.error ?? null })), checkedAt: at, capability };
       stmts.push(s(env, "INSERT INTO research_cache(source,external_id,url,checked_at,refresh_after,result_json,discard_reason) VALUES ('site_roles',?,?,?,?,?,?) ON CONFLICT(source,external_id) DO UPDATE SET url=excluded.url,checked_at=excluded.checked_at,refresh_after=excluded.refresh_after,result_json=excluded.result_json,discard_reason=excluded.discard_reason",
         key, `${origin}/`, at, addDays(at, reach ? SITE_ROLE_DAYS : SITE_ROLE_RETRY_DAYS), JSON.stringify(hit), reach ? null : "site sem resposta ou sem texto"));
     }

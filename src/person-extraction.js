@@ -8,7 +8,7 @@
 //     informada) — trabalhar em compras não prova responsabilidade pela commodity;
 //   - contato profissional publicado junto da pessoa (e-mail com o nome dela; nunca o geral; nunca deduzido).
 // Cargo e explicações saem em português (com inglês e espanhol); o texto original fica só como fonte, não como rótulo.
-import { fetchPage, htmlText } from "./site-verification.js";
+import { fetchPage, htmlText, NO_SITE_TRANSPORT, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
 import { detectObjections } from "./contact-objection.js";
 import { robotsAllows } from "./adapters/people.js";
 import { VOCAB } from "./commodity-vocab.js";
@@ -192,7 +192,9 @@ const rank = (u) => (/(team|equipe|equipo|squadra|staff|mitarbeiter|ansprechpart
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
 
 // → { status, note, pages, people, requests }; status como na leitura de canais.
-export async function readPeople(website, fetchImpl = fetch, { commodity = null, subpages = 4 } = {}) {
+export async function readPeople(website, fetchImpl, { commodity = null, subpages = 4 } = {}) {
+  // Sem transporte seguro (src/site-verification.js, siteTransport): nada é requisitado; pendência técnica.
+  if (!fetchImpl) return { status: NO_SITE_TRANSPORT_STATUS, note: NO_SITE_TRANSPORT, pages: [], people: [], requests: 0 };
   let origin;
   try { origin = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`).origin; } catch { return { status: "invalid_site", note: "endereço do site inválido", pages: [], people: [], requests: 0 }; }
   const siteHost = hostOf(origin);

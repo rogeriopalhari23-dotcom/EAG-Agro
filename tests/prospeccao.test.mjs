@@ -6,6 +6,7 @@ import { legacyJob } from "./helpers/legacy-job.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setup } from "./helpers/db.mjs";
+import { simulatedSiteTransport } from "./helpers/site-transport.mjs";
 import { simulatedWorld, nearestMunicipality } from "./helpers/simulated-world.mjs";
 import { sources, keepCountries, tradeParams, driver } from "./helpers/trade.mjs";
 import { internalCaller } from "../src/worker.js";
@@ -17,6 +18,8 @@ async function world(t, opts = {}) {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init) => (await w.fetch(url, init)) ?? Promise.reject(new Error(`rede bloqueada no teste: ${url}`));
   t.after(() => ((globalThis.fetch = real), ctx.close()));
+  // Leitores de site (rotas chamadas pelo motor): transporte simulado, só para os sites fictícios do mundo simulado.
+  ctx.env.WEB_SITE_FETCH = simulatedSiteTransport();
   // Listas de sanções importadas (fictícias), para a triagem poder concluir.
   for (const sid of ["source-ofac-sdn", "source-cgu-ceis", "source-cgu-cnep"]) {
     const v = await ctx.api(`/api/sanctions/sources/${sid}/versions`, "POST", { contentHash: createHash("sha256").update(sid).digest("hex"), recordCount: 1, downloadedAt: new Date().toISOString() });

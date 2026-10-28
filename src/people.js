@@ -18,7 +18,12 @@ import { productFor, productLinkStatement, productLinks } from "./contact-produc
 import { readPeople, normalizeTitle } from "./person-extraction.js";
 import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
 import { officialSite } from "./company-channels.js";
-import { siteTransport, hostOf, withScheme } from "./site-verification.js";
+import { siteTransport, hostOf, withScheme, transportCapability, reusableCapability, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
+// Fontes lidas em site corporativo: só reaproveitadas com capacidade de transporte compatível. Fonte que não leu nada
+// (sem site, site compartilhado ou inválido, oposição) não depende do transporte.
+const SITE_SOURCES = new Set(["impressum", "company_site"]);
+const NOTHING_READ = new Set(["skipped", "shared_site", "invalid_site"]);
+const siteSourceReusable = (x, current) => NOTHING_READ.has(x.status) || (x.status !== NO_SITE_TRANSPORT_STATUS && reusableCapability(x.capability, current));
 import { commodityList } from "./catalog-names.js";
 import { recordObjections, objectionsFor, dataUseBlocked, restrictionReasons, REASON_LABEL } from "./objections.js";
 
@@ -96,20 +101,21 @@ export const siteOrigin = (website) => {
 // site. Resultado anterior (fetch comum, que seguia redirecionamento e link para outro domínio) ou de outro host não é
 // reaproveitado: a próxima pesquisa lê de novo, pelo leitor seguro. Nada é apagado ou reescrito por causa disso.
 export const IMPRESSUM_READER = "site-seguro-1";
-export const usableImpressum = (payload, origin) => payload?.reader === IMPRESSUM_READER && (!payload.url || hostOf(payload.url) === hostOf(origin));
-export async function cachedImpressum(env, origin, at) {
+// Capacidade do transporte (src/site-verification.js, reusableCapability): só IP validado, ou a mesma do transporte atual.
+export const usableImpressum = (payload, origin, current) => payload?.reader === IMPRESSUM_READER && reusableCapability(payload.capability, current) && (!payload.url || hostOf(payload.url) === hostOf(origin));
+export async function cachedImpressum(env, origin, at, current) {
   const r = await s(env, "SELECT * FROM research_cache WHERE source='impressum' AND external_id=? AND refresh_after>?", origin, at).first();
   if (!r) return null;
   const payload = JSON.parse(await decryptPii(r.result_json, env));
-  return usableImpressum(payload, origin) ? { ...payload, checkedAt: r.checked_at, fromCache: true } : null;
+  return usableImpressum(payload, origin, current) ? { ...payload, checkedAt: r.checked_at, fromCache: true } : null;
 }
 export async function impressumWithCache(env, website, at, f) {
   const origin = siteOrigin(website);
-  const hit = origin && (await cachedImpressum(env, origin, at));
+  const hit = origin && (await cachedImpressum(env, origin, at, transportCapability(f)));
   // Leitura anterior a 2026-10-27 não guardou a oposição declarada: lida de novo uma vez para não perdê-la.
   if (hit && Array.isArray(hit.objections)) return { result: { ...hit, requests: 0 }, stmt: null };
   const r = await impressumPeople(website, f);
-  const payload = { reader: IMPRESSUM_READER, status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, note: r.note ?? null, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
+  const payload = { reader: IMPRESSUM_READER, capability: transportCapability(f), status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, note: r.note ?? null, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
   // Ambiente sem transporte seguro: nada foi lido; nada é guardado (outro ambiente pode ler).
   if (r.status === "unavailable_here") return { result: { ...payload, checkedAt: at, fromCache: false }, stmt: null };
   // Resultado sem aviso legal lido (inacessível ou não achado) expira em 7 dias para nova tentativa; lido, 180 dias.
@@ -123,7 +129,10 @@ export async function impressumWithCache(env, website, at, f) {
 }
 
 async function findPeople(c, unit, deps, env, at, { siteOnly = false, commodities = [] } = {}) {
+  // f: API oficial (BrasilAPI), contrato próprio. t: leitores de site corporativo, só pelo transporte seguro.
   const f = deps.fetch ?? fetch;
+  const t = siteTransport(env, deps);
+  const capability = transportCapability(t);
   const out = [];
   if (!siteOnly && (c.country_code === "BR" || unit)) {
     const cnpj = unit?.cnpj ?? null;
@@ -140,9 +149,9 @@ async function findPeople(c, unit, deps, env, at, { siteOnly = false, commoditie
     const shared = h && (await s(env, "SELECT id,website FROM companies WHERE tenant_id=? AND id<>? AND website IS NOT NULL", c.tenant_id, c.id).all()).results.some((o) => hostOf(withScheme(o.website)) === h);
     if (shared) out.push({ kind: "impressum", status: "shared_site", requests: 0, url: null, people: [], objections: [], note: "o mesmo site está registrado em outra empresa cadastrada: aviso legal do grupo não é atribuído automaticamente" });
     else {
-      const { result, stmt } = await impressumWithCache(env, c.website, at, siteTransport(env, deps));
+      const { result, stmt } = await impressumWithCache(env, c.website, at, t);
       if (stmt) deps.cacheStmts = [...(deps.cacheStmts ?? []), stmt];
-      out.push({ kind: "impressum", ...result });
+      out.push({ kind: "impressum", ...result, capability: result.status === NO_SITE_TRANSPORT_STATUS ? null : result.capability ?? capability });
     }
   }
   // Site oficial da empresa, em qualquer país (2026-10-27): equipe, compras, contato e aviso legal; só pessoa com cargo
@@ -151,8 +160,8 @@ async function findPeople(c, unit, deps, env, at, { siteOnly = false, commoditie
   const stopAtLegalNotice = out.some((x) => (x.objections ?? []).some((o) => o.activities.includes("data_use") && (o.subjects.includes("company") || o.subjects.includes("persons_on_site"))));
   if (site && stopAtLegalNotice) out.push({ kind: "company_site", status: "skipped", note: "não lido para pessoas: o aviso legal declara oposição ao uso comercial dos dados" });
   else if (site) {
-    const r = await readPeople(site, deps.siteFetch ?? env.WEB_SITE_FETCH ?? f, { commodity: commodities[0] ?? null });
-    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, citedPeople: r.citedPeople ?? [], pages: r.pages, objections: r.objections ?? [] });
+    const r = await readPeople(site, t, { commodity: commodities[0] ?? null });
+    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, citedPeople: r.citedPeople ?? [], pages: r.pages, objections: r.objections ?? [], capability: r.status === NO_SITE_TRANSPORT_STATUS ? null : capability });
   } else out.push({ kind: "company_site", status: "skipped", note: c.website ? "O site registrado não é um site de empresa utilizável." : "Empresa sem site oficial registrado." });
   return out;
 }
@@ -176,10 +185,14 @@ async function research(env, actor, rid, c, deps) {
   const at = deps.now ?? now();
   const prev = await s(env, "SELECT * FROM people_research WHERE company_id=?", c.id).first();
   const prevSources = prev ? JSON.parse(prev.sources_json) : [];
-  // Pesquisa válida: reaproveitada. Exceção única: a leitura do site oficial (nova em 2026-10-27) ainda não feita.
-  const siteMissing = !!c.website && !prevSources.some((x) => x.kind === "company_site");
-  if (prev && prev.refresh_after > at && !siteMissing) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: prevSources, added: 0 };
-  const siteOnly = !!(prev && prev.refresh_after > at && siteMissing);
+  // Pesquisa válida: reaproveitada. Exceções: a leitura do site oficial (nova em 2026-10-27) ainda não feita, e fonte de
+  // site sem capacidade reaproveitável (lida pelo fetch comum, sem transporte seguro ou por outro transporte): lida de novo.
+  const current = transportCapability(siteTransport(env, deps));
+  const stale = (kind) => prevSources.some((x) => x.kind === kind && !siteSourceReusable(x, current));
+  const siteMissing = !!c.website && (!prevSources.some((x) => x.kind === "company_site") || stale("company_site"));
+  const fresh = !!(prev && prev.refresh_after > at && !stale("impressum"));
+  if (fresh && !siteMissing) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: prevSources, added: 0 };
+  const siteOnly = fresh && siteMissing;
   const adh = await adherence(env, actor.tenant_id, c.id);
   if (!adh.ok) return { companyId: c.id, skipped: true, reason: adh.reason, added: 0 };
   const commodities = (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM demands WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity);
@@ -216,7 +229,7 @@ async function research(env, actor, rid, c, deps) {
   // compras com a commodity, indícios, direção/representante legal, outras áreas. Assim representantes do aviso legal
   // ou pessoas de outras áreas não ocupam as vagas antes de um responsável pertinente. Todas as extraídas são avaliadas;
   // gravadas: até 5 quando há alguém pertinente (3 sem); as demais ficam contadas na fonte, sem cadastro.
-  for (const src of found) sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null });
+  for (const src of found) sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null, ...(SITE_SOURCES.has(src.kind) ? { capability: src.capability ?? null } : {}) });
   // Oposição declarada (2026-10-27) nas páginas lidas agora (aviso legal e site): gravada antes de qualquer cadastro.
   const imp = found.find((x) => x.kind === "impressum" && x.status === "ok");
   const objFound = found.flatMap((x) => x.objections ?? []);
@@ -295,7 +308,8 @@ async function research(env, actor, rid, c, deps) {
   const requests = found.reduce((n, x) => n + (x.requests ?? 0), 0);
   // Prazo da fonte mais curta que respondeu; sem fonte útil, tenta de novo em 30 dias.
   const okDays = found.filter((x) => ["ok", "not_found"].includes(x.status)).map((x) => PEOPLE_REFRESH_DAYS[x.kind]);
-  const days = okDays.length ? Math.min(...okDays) : 30;
+  // Fonte de site sem transporte seguro: pendência técnica; a pesquisa fica vencida para ser refeita quando houver transporte.
+  const days = found.some((x) => x.status === NO_SITE_TRANSPORT_STATUS) ? 0 : okDays.length ? Math.min(...okDays) : 30;
   stmts.push(
     s(
       env,

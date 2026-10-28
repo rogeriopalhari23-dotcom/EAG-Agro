@@ -103,6 +103,32 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
 - **Depois de carregar:** reexecute as rodadas. As unidades conciliadas seguem para a Receita com o limite da fonte; o que não couber no minuto fica adiado para a próxima execução.
 - **Página de listas do MAPA:** em 24/10/2026 pedia autenticação. A versão local de 21/07/2026, baixada em 06/10/2026, é a última conferida.
 
+## Leitura de sites corporativos: onde funciona (regra de 2026-10-28, só local)
+
+Todos os leitores de site da própria empresa usam a mesma política (`siteTransport` em `src/site-verification.js`):
+- aviso legal;
+- conciliação pelo site;
+- pessoas do site oficial;
+- canais publicados;
+- papel comercial;
+- contatos das candidatas;
+- conferência dos resultados da busca web.
+
+| Ambiente | Leitura de sites corporativos |
+| --- | --- |
+| Prévia local em modo real (`PREVIEW_REAL=1`) | funciona, pelo transporte que resolve uma vez, recusa endereço não público e conecta ao IP validado |
+| Prévia em demonstração | funciona só com os sites fictícios (transporte simulado) |
+| Worker publicado, `wrangler dev` e qualquer ambiente sem esse transporte | **indisponível**: nada é requisitado, e a tela e o relatório mostram pendência técnica |
+
+**Comportamento previsto no Worker** (não verificado nele):
+- o `fetch` resolve o nome de novo e não mostra o IP conectado;
+- a documentação da Cloudflare documenta a recusa de `localhost` e de rede privada só para sockets TCP, não para o `fetch`;
+- sem garantia equivalente, esses leitores ficam desligados lá.
+
+**Continuam funcionando no Worker:** fontes oficiais com contrato próprio (BrasilAPI, Receita, diretórios, mapa, comércio exterior), cadastro, fichas, envio e as demais rotas.
+
+A leitura de site indisponível nunca vira "sem pessoas", "sem canal", "CNPJ não publicado" nem "segmento coberto". Resultado guardado sem a capacidade do transporte registrada não é reaproveitado.
+
 ## Papel comercial das empresas (desde 2026-10-27)
 
 - O Compass separa os papéis comerciais por commodity, cada um com fonte, trecho e data: consumidor/processador, importador, trader, distribuidor e desconhecido. Regra em `src/commercial-roles.js`.
