@@ -123,7 +123,8 @@ test("Nacional sem transporte (comportamento previsto no Worker): pendência té
   assert.equal(s.coverage["company-site"].status, "unavailable");
   assert.match(s.coverage["company-site"].note, /pendência técnica, não ausência/);
   assert.ok(s.technical?.parts?.some((p) => /site\(s\) de candidata sem CNPJ conciliado/.test(p)), JSON.stringify(s.technical));
-  assert.match(s.nextAction, /não se resolve por aprovação/);
+  assert.match(s.nextAction, /não depende de aprovação/);
+  assert.match(s.technical.note, /Não se resolve por aprovação/);
   assert.equal(events(j, "conciliate").length, 1, "uma pendência registrada, sem rodadas repetidas");
 });
 
@@ -147,7 +148,7 @@ test("Internacional (Alemanha, café): com transporte lê papéis, canais e pess
       assert.deepEqual(sites, []);
       assert.ok(j.summary.technical?.parts?.length, JSON.stringify(j.summary.technical));
       assert.equal(j.summary.partial, true);
-      assert.match(j.summary.nextAction, /não se resolve por aprovação/);
+      assert.match(j.summary.nextAction, /não depende de aprovação/);
       assert.equal(events(j, "accept").filter((e) => /Papel comercial lido/.test(e.message)).length, 1);
       assert.ok(j.events.length < 40, `sem rodadas repetidas (${j.events.length} eventos)`);
     }
