@@ -4494,3 +4494,25 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Suíte:** `npm run check` com 715 + 2 + 46, sem falhas. Navegador não executado: a interface não mudou. Os novos estados aparecem com o código e a nota, sem rótulo traduzido (limitação).
 - **Impacto numa futura publicação:** pesquisa de pessoas pelo site e pelo aviso legal, canais, papel comercial pelo site, conciliação pelo site e conferência da busca web ficariam indisponíveis no Worker até existir transporte com garantia equivalente. Continuariam as fontes oficiais, o cadastro, as fichas e o envio.
 - Nenhuma publicação, produção, migração remota, alteração da ponte em uso, consulta comercial, Brave, gasto ou contato.
+
+## 2026-10-28 — Verificação integrada do fluxo; desperdícios e estados da ponte
+
+- **Detalhe:** `revisao-2026-10-22/FLUXO-INTEGRADO-20261028.md`, com a matriz por etapa e ambiente, o impacto no Worker e as alternativas, o lote misto, as medições, a tela e a ponte.
+- **Correções:**
+  - `e259bbd`, fluxo:
+    - sem transporte, nenhuma repetição: pessoas de 150 para 12 consultas por execução, e 0 depois; canais de 20 para 1 rodada; papel comercial de 12 para 1;
+    - a pendência técnica é registrada uma vez e o relatório não diz "ok";
+    - consulta à Receita reaproveitada entre rodadas.
+  - `32e4e88` e `2ef938e`, tela, conferida no Edge a 1440 e 390 px: "Concluída com pendência técnica", rótulos em português, motivo no lugar da leitura impossível e sem "null".
+  - `2e85e35`, ponte 0.3.1: A2, A5 e A6.
+- **Atenção:** `32e4e88` entrou com 2 testes integrados falhando, por texto. A correção está no commit seguinte, `2ef938e`.
+- **Testes:**
+  - `tests/fluxo-integrado.test.mjs` (3): nacional misto com 429, retomada, restrição, reexecução e outra commodity; nacional sem transporte; internacional com e sem transporte;
+  - `bridge/test/estados-ponte.test.mjs` (5);
+  - `leitores-site-transporte` atualizado.
+  - **Contraprova:** falham no código anterior pelo comportamento.
+  - **Compatibilidade** com o Worker e a ponte 0.2.1 do pacote `ad2cf05`: confirmada.
+  - **Suíte:** `npm run check` com 718 + 2 + 51, sem falhas.
+- **Decisão necessária antes de publicar:** a leitura de sites corporativos no Worker. A recomendação é a opção A, pelo computador da ponte; nada foi implementado. Sem ela, o fluxo nacional pelo mapa não cadastra empresas no ambiente publicado.
+- **Continuam abertos:** A7 e os inconclusivos. A1, A3 e A4 seguem encerrados (A3/A4 parciais no Worker, conforme a decisão acima).
+- Nenhuma publicação, produção, migração remota, Brave, gasto, contato, envio real ou alteração da ponte em execução.

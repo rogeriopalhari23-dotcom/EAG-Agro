@@ -129,6 +129,17 @@ Todos os leitores de site da própria empresa usam a mesma política (`siteTrans
 
 A leitura de site indisponível nunca vira "sem pessoas", "sem canal", "CNPJ não publicado" nem "segmento coberto". Resultado guardado sem a capacidade do transporte registrada não é reaproveitado.
 
+**Impacto numa publicação:** no ambiente publicado, o fluxo nacional pelo mapa não cadastra empresas, porque o CNPJ vem do site. **Decisão necessária antes de publicar.** As alternativas e a recomendação estão em `implementation/revisao-2026-10-22/FLUXO-INTEGRADO-20261028.md` §2.
+
+## Ponte 0.3.1: estados de envio (2026-10-28, só local, não instalada)
+
+- **Recusa antes do SMTP:** a ponte informa `outcome: "indeterminate"` com `refusedBeforeSmtp` e o código.
+  - **Worker novo:** grava o passo como `blocked` (`bridge_refused:<código>`), sem contar no teto do dia nem ocupar o intervalo. Com lease vencido, cancela o passo, com a resolução registrada pela ponte.
+  - **Worker antigo:** ignora o campo, e o passo fica indeterminado, como antes.
+- **Etiqueta do destinatário no diário:** `t1:<id da chave>:<hmac>`. Trocar a `BRIDGE_HMAC_KEY` não é lido como troca de destinatário.
+- **Passo já aceito:** nunca é informado como "não enviado".
+- **Ordem de atualização:** Worker primeiro; depois a ponte, parada e sem passo `leased`.
+
 ## Papel comercial das empresas (desde 2026-10-27)
 
 - O Compass separa os papéis comerciais por commodity, cada um com fonte, trecho e data: consumidor/processador, importador, trader, distribuidor e desconhecido. Regra em `src/commercial-roles.js`.
