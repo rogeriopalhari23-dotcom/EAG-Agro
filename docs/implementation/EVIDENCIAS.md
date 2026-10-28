@@ -4313,3 +4313,27 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - suíte completa com a ponte 680 + 2 + 37, 0 falhas;
   - `ui-oposicao` no Edge.
 - Nenhuma publicação, produção, consulta paga, Brave, exploração contínua, liberação ou contato.
+
+## 2026-10-28 — Triagem do npm audit (dependências)
+
+- **Antes** (pacote `df7de60`, `e1b1885e…6da381`):
+  - raiz com 4 altas, que formam uma cadeia só de desenvolvimento: `wrangler` → `miniflare` → `sharp` (1 aviso) e `undici` (18 avisos);
+  - ponte com 2 moderadas: `nodemailer` (3 avisos do `addressparser`) e `ip-address` (via `imapflow` → `socks`).
+  - Produção do Worker (`jose`, `worker-mailer`) sem aviso.
+- **Exposição:**
+  - `sharp` e `undici`: só nos testes e no desenvolvimento local, sem binding de imagens e sem uso direto;
+  - `nodemailer`: parcial na ponte. O cadastro manual aceita caracteres que o `addressparser` interpreta; o envelope com um só destinatário barra destinatário extra, não troca;
+  - `ip-address`: não usado, sem proxy.
+- **Correção:**
+  - `wrangler` 4.153.0, `miniflare` 5.20261023.0-beta, `nodemailer` 10.1.4;
+  - `ip-address` 10.7.5, só no lock.
+  - Sem `--force` e sem supressão.
+- **Testes:**
+  - `worker.integration` 2/2;
+  - ponte 37/37;
+  - migrações 0001–0055 no D1 local temporário;
+  - `deploy --dry-run` sem publicar.
+- **Depois:** `npm audit` com 0 na raiz e 0 na ponte. Isso não prova segurança.
+- **Proposta pendente:** restringir o e-mail do cadastro manual e conferir o envelope contra o endereço aprovado.
+- **Detalhe:** `revisao-2026-10-22/TRIAGEM-NPM-AUDIT-20261028.md`.
+- Nenhuma publicação, produção, consulta comercial, Brave, exploração contínua ou contato.
