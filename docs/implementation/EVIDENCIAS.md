@@ -4543,3 +4543,27 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - **Custo:** sem assinatura nova, mas com consumo de máquina, rede, D1 e armazenamento.
 - **Ativação:** nada foi ativado. `SITE_READER` não está no `wrangler.jsonc`.
 - Nenhuma publicação, produção, migração remota, alteração da ponte ativa, Brave, gasto, contato ou envio real. A7 e os inconclusivos continuam abertos.
+
+## 2026-10-28 — Integração do executor de leitura de sites (só local)
+
+- **Detalhe:** `revisao-2026-10-22/LEITOR-SITES-20261028.md` §5–§9; resumo vigente em `RESUMO-VIGENTE.md`.
+- **Defeitos demonstrados e corrigidos:**
+  - a tela anunciava "feitas e aplicadas" pela fila geral vazia; agora a situação vem dos pedidos da prospecção (migração 0057, `site_read_requests`);
+  - a aplicação na chegada avisava só o último solicitante; agora cada um recebe;
+  - "recebido" e "aplicado" se confundiam, e a falha de aplicação não tinha nova tentativa; agora são limitadas e registradas;
+  - o resultado tardio era aceito com reserva vencida; agora é recusado (409);
+  - o relatório prometia aplicar a conciliação vencida (7 dias) que ninguém aplicava; o texto foi corrigido, e a nova execução reaproveita o resultado;
+  - o tempo limite do executor não cancelava a conexão; agora aborta e recusa leituras novas do trabalho.
+- **Já estava correto:**
+  - idempotência por reserva;
+  - cancelamento por exclusão e descarte;
+  - limites de reservas;
+  - espera do motor com prazo;
+  - transporte respeitando o sinal de cancelamento.
+- **Testes:**
+  - `tests/leitura-remota.test.mjs`, de 9 para 16;
+  - contraprova do tempo limite com o executor anterior: falha;
+  - tela no Edge local nos casos de sucesso, falha e simultâneas;
+  - `npm run check`: 734 + 2 + 52, sem falhas.
+- **Medido:** a recuperação acrescenta 1 leitura por chamada do executor; a falha persistente parou em 4 tentativas em 50 chamadas.
+- Nenhuma publicação, produção, migração remota, alteração da ponte ativa, Brave, gasto, contato ou envio. A7 e os inconclusivos continuam abertos.

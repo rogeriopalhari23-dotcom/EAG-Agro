@@ -130,7 +130,7 @@ Todos os leitores de site da própria empresa usam a mesma política (`siteTrans
 
 A leitura de site indisponível nunca vira "sem pessoas", "sem canal", "CNPJ não publicado" nem "segmento coberto". Resultado guardado sem a capacidade do transporte registrada não é reaproveitado.
 
-**Impacto numa publicação:** sem o executor ativo, o fluxo nacional pelo mapa não cadastra empresas no ambiente publicado, porque o CNPJ vem do site. A opção A (executor no computador da ponte) foi implementada localmente. A sequência de publicação, instalação, ativação e reversão está em `implementation/revisao-2026-10-22/LEITOR-SITES-20261028.md` §7 (não executada).
+**Impacto numa publicação:** sem o executor ativo, o fluxo nacional pelo mapa não cadastra empresas no ambiente publicado, porque o CNPJ vem do site. A opção A (executor no computador da ponte) foi implementada localmente. A ativação controlada (preparo sem efeito, transição única já com `SITE_READER`, conferência, detecção de falha e reversão do código sem restaurar o banco) está em `implementation/revisao-2026-10-22/LEITOR-SITES-20261028.md` §8 (não executada).
 
 ## Ponte 0.3.1: estados de envio (2026-10-28, só local, não instalada)
 
