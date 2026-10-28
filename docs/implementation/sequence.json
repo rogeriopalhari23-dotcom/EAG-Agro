@@ -1004,7 +1004,7 @@
       "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs; tests/identidade-consumo-e-cobertura.test.mjs; tests/ui-radar-identidade.mjs",
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Pendências externas, fora do escopo técnico testado: direito de armazenamento do plano Brave não confirmado (inclusive do domínio), cadastro web bloqueado por padrão no modo real; orçamento entre máquinas sem coordenação; avaliação comercial real.",
-      "next": "Etapa de responsáveis por compras encerrada em 27/10 com a revisão (trader = atuação comercial; e-mail por associação explícita; prioridade antes do corte; RESPONSAVEIS-COMPRAS-20261027.md), migração 0053 só local. Próximas: reconhecer oposição ao uso comercial declarada no aviso legal como restrição, conciliar as unidades do SIPEAGRO em exceção, obter lista do MAPA mais nova que 21/07/2026 e avaliar fontes oficiais de dirigentes (França, Noruega). Pendentes externos: direito de armazenamento da Brave e orçamento entre máquinas."
+      "next": "Oposição declarada ao contato/uso comercial dos dados reconhecida e aplicada no servidor em 27/10 (OPOSICAO-DECLARADA-20261027.md), migração 0054 só local; liberação por consentimento ou relação existente não implementada. Próximas: conciliar as unidades do SIPEAGRO em exceção, obter lista do MAPA mais nova que 21/07/2026 e avaliar fontes oficiais de dirigentes (França, Noruega). Pendentes externos: direito de armazenamento da Brave e orçamento entre máquinas."
     }
   ]
 }

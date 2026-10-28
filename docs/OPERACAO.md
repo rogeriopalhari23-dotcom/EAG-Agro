@@ -138,6 +138,17 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
 - **Limites:** pessoa encontrada é "a validar". Autoridade comercial só com verificação registrada.
 - **Migração 0053:** aplicar antes da publicação, quando houver decisão de publicar.
 
+## Oposição declarada pela empresa (desde 2026-10-27)
+
+- **O que o Compass faz:** reconhece, na leitura do aviso legal e do site, a oposição da empresa ao contato comercial ou ao uso comercial dos dados (`contact_objections`, migração 0054).
+- **O que fica bloqueado no servidor:** ficha (inclusive a de identificação), envio, tarefas, cadastro e pesquisa abrangidos, conforme o alcance gravado.
+- **Rota:** `GET /api/companies/:id/objections`.
+- **Limites:**
+  - não há liberação;
+  - consentimento ou relação comercial nunca são presumidos;
+  - cláusula ausente numa leitura posterior só vai para revisão.
+- **Migração 0054:** aplicar antes da publicação, quando houver decisão de publicar.
+
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
 Endereço workers.dev atrás do Access; fila nova com DLQ. Ordem (cada passo com autorização de Rogério; nada disso foi criado ainda):

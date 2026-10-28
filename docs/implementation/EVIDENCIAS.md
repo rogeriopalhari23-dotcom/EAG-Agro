@@ -4272,3 +4272,22 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - `ui-responsaveis` no Edge;
   - suíte completa com a ponte 677 + 2 + 37, 0 falhas.
 - Nenhuma publicação, produção, consulta paga, Brave, exploração contínua ou contato.
+
+## 2026-10-27 — Oposição declarada ao contato ou ao uso comercial dos dados
+
+- **Implementado:**
+  - reconhecimento por frase em 7 idiomas (`src/contact-objection.js`), com exclusões (direito do visitante, newsletter, direitos autorais, prática da empresa);
+  - registro com alcance, condições, trecho original cifrado, resumo traduzido, interpretação, URL e datas (migração 0054, `src/objections.js`);
+  - aplicação no servidor: `restrictionsFor` (envio como bloqueio definitivo, sem chamar o provedor; tarefas), ficha (inclusive a de identificação pelo canal geral), cadastro de pessoa e canal, pesquisa de pessoas e leitura de canais, `standingRestrictions`;
+  - tela no cartão do Radar e no painel da empresa.
+  - Cláusula ausente não desbloqueia; falha não altera; domínio compartilhado vai para revisão; nada apagado.
+- **Caso real (trader da amostra, só páginas guardadas, sem rede):**
+  - 2 frases identificadas: dados de contato do aviso legal para publicidade, com 2 condições; empresa e pessoas do site contra qualquer uso comercial dos dados, sem condição;
+  - 7 pessoas lidas, nenhuma cadastrada;
+  - contato e leitura de canais bloqueados.
+  - Não dá para decidir se as condições da 1ª frase alcançam a 2ª.
+- **Testes:**
+  - `tests/oposicao-declarada.test.mjs` (3);
+  - suíte completa com a ponte 680 + 2 + 37, 0 falhas;
+  - `ui-oposicao`, `ui-responsaveis`, `ui-canais` e `ui-smoke` no Edge.
+- Nenhuma publicação, produção, consulta paga, Brave, exploração contínua, liberação ou contato.
