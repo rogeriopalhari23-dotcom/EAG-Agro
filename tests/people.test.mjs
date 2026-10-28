@@ -98,10 +98,10 @@ test("Pesquisa de pessoas: empresa aderente, até 3, sem duplicar, reaproveita d
   const r = await researchCompany(req(), env, admin, "rid", kr, { fetch: site(pages, calls), now: at });
   assert.equal(r.added, 2);
   assert.equal(DB.raw.prepare("SELECT refresh_after FROM people_research WHERE company_id=?").get(kr).refresh_after, "2027-04-09T10:00:00.000Z", "Impressum: 180 dias");
-  assert.equal(calls.length, 2, "robots + impressum: nada além do necessário");
+  assert.equal(calls.length, 4, "aviso legal: robots + aviso legal; site oficial (2026-10-27): robots + página inicial (indisponível aqui) — nada além do necessário");
   const again = await researchCompany(req(), env, admin, "rid", kr, { fetch: site(pages, calls), now: "2026-11-01T00:00:00.000Z" });
   assert.equal(again.reused, true);
-  assert.equal(calls.length, 2, "dentro do prazo não consulta de novo");
+  assert.equal(calls.length, 4, "dentro do prazo não consulta de novo");
   const row = DB.raw.prepare("SELECT * FROM person_candidates LIMIT 1").get();
   assert.doesNotMatch(row.name_encrypted, /Natalia|Konstantinova/, "nome criptografado");
   let v = await listPeople(env, admin, kr, { now: at });
@@ -249,7 +249,7 @@ test("Contatos das candidatas: aviso legal lido antes do aceite, guardado cifrad
   const acc = await ctx.api(`/api/foreign-searches/${searchId}/discovery/accept`, "POST", { ids: [cand.id] });
   const after = [];
   await researchCompany(req(), ctx.env, admin, "rid", acc.data.results[0].companyId, { fetch: site(pages, after) });
-  assert.equal(after.length, 0);
+  assert.equal(after.filter((u) => /impressum/.test(u)).length, 0, "aviso legal reaproveitado do cache; só o site oficial (pessoas com cargo, 2026-10-27) é lido");
 });
 
 test("Aviso legal: site que recusa a conexão fica 'inacessível' (não 'sem aviso legal') e expira em 7 dias", async () => {

@@ -139,6 +139,12 @@ function makeForm(fields, onSubmit, label = "Salvar") {
 }
 const details = (title, content) =>
   el("details", {}, el("summary", {}, title), content);
+// Conteúdo montado só na primeira abertura (lista de empresas não carrega o detalhe de cada uma).
+function lazyDetails(title, build) {
+  const d = el("details", {}, el("summary", {}, title));
+  d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) d.append(build()); });
+  return d;
+}
 // ===== Blocos novos do redesign (inseridos em public/app.js) =====
 
 // Cabeçalho de página: título e uma frase de apoio. O rótulo superior mostra a etapa da jornada (só organização visual).
@@ -3714,7 +3720,7 @@ function companyResult(c) {
       "div",
       {},
       text("strong", c.name),
-      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles), ...channelTags(c.publishedChannels)),
+      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles), ...channelTags(c.publishedChannels), c.buyerSearch ? text("span", c.buyerSearch.label, c.buyerSearch.state === "purchasing_commodity" ? "tag ok" : "tag warn") : null),
       text("small", `${why} · ${size} · ${contact}`),
       text("small", `Próximo passo: ${nextStep}`),
     ),
@@ -3731,6 +3737,7 @@ function companyResult(c) {
         c.website ? el("small", {}, "Site: ", el("a", { href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website)) : text("small", "Site: não registrado"),
         roleDetails(c.commercialRoles),
         c.publishedChannels ? details("Canais publicados da empresa", channelsBlock(c.publishedChannels, c.id)) : null,
+        lazyDetails("Responsáveis por compras", () => peoplePanel(c.id, state.searchProductId ?? null)),
         c.importEvidence.length
           ? el("div", {}, text("small", "Evidência de importação/compra (da própria empresa):"), el("ul", {}, ...c.importEvidence.map(evidenceLine)))
           : c.indications.length
@@ -3789,10 +3796,33 @@ function channelsPanel(companyId) {
   return box;
 }
 
-function peoplePanel(companyId) {
+// Responsáveis por compras (2026-10-27): cada dimensão com o estado da evidência; fontes e histórico recolhidos.
+const PEOPLE_SOURCE = { impressum: "aviso legal obrigatório", registry_qsa: "quadro societário (Receita)", company_site: "site oficial", linkedin_manual: "LinkedIn (registro manual)", manual: "registro manual", directory: "diretório profissional" };
+const PEOPLE_STATUS = { ok: "lido", not_found: "lido, sem pessoa com cargo", skipped: "não aplicável", unavailable: "leitura incompleta (site indisponível)", blocked: "leitura incompleta (site recusou)", blocked_by_robots: "leitura não permitida pelo robots.txt", js_required: "leitura incompleta (depende de JavaScript)", redirect_other_domain: "leitura incompleta (redireciona para outro domínio)", invalid_site: "site inválido", inaccessible: "inacessível" };
+const EV_TAG = { confirmed_source: "tag ok", indication: "tag warn", not_confirmed: "tag warn", ended_indication: "tag warn", conflict: "tag bad" };
+function buyerReading(b) {
+  const dim = (label, x) => (x ? el("li", {}, `${label}: ${x.summary} `, text("span", x.stateLabel, EV_TAG[x.state] ?? "tag")) : el("li", {}, `${label}: sem evidência`));
+  return el(
+    "div",
+    {},
+    el("div", { class: "tags" }, text("span", b.levelLabel, b.level === "purchasing_commodity" ? "tag ok" : "tag warn"), b.titlePt ? text("span", `cargo: ${b.titlePt}`, "tag") : null),
+    el("ul", {},
+      dim("Vínculo", b.employment),
+      dim("Cargo e função", b.role),
+      b.commodity ? dim("Relação com esta commodity", b.commodity) : null,
+      ...(!b.commodity ? (b.byCommodity ?? []).map((x) => dim(`Relação com ${x.label}`, x)) : []),
+      dim("Contato profissional", b.contact),
+    ),
+    b.review?.length ? text("small", `Para conferir: ${b.review.join("; ")}.`) : null,
+    text("small", `Pendências: ${b.pending.join("; ")}.`, "muted"),
+    details("Fontes e histórico", el("ul", {}, ...b.history.map((h) => el("li", {}, `${h.date} · ${b.dimensions[h.dimension]}${h.commodity ? ` (${h.commodity})` : ""}: ${h.summary} — ${PEOPLE_SOURCE[h.sourceKind] ?? h.sourceKind} `, h.source ? el("a", { href: h.source, target: "_blank", rel: "noopener noreferrer" }, "fonte") : null)))),
+  );
+}
+
+function peoplePanel(companyId, productId = null) {
   const box = el("div", {}, text("small", "Carregando…"));
   const load = async () => {
-    const v = await api(`/api/companies/${companyId}/people`);
+    const v = await api(`/api/companies/${companyId}/people${productId ? `?productId=${encodeURIComponent(productId)}` : ""}`);
     const r = v.research;
     box.replaceChildren(
       text("small", v.notice),
@@ -3814,7 +3844,8 @@ function peoplePanel(companyId) {
           })
         : null,
       !v.adherence.ok ? text("small", v.adherence.reason) : null,
-      r ? text("small", `Última pesquisa: ${r.at.slice(0, 10)} (${r.requests} consultas) · ${r.sources.map((s) => `${s.kind}: ${s.status}${s.note ? ` — ${s.note}` : ""}`).join(" · ")}${r.stale ? " · prazo vencido, pode pesquisar de novo" : ` · nova pesquisa após ${r.refreshAfter.slice(0, 10)}`}`) : text("small", "Ainda não pesquisada."),
+      v.automation ? text("small", `Executado pelo Compass: ${v.automation.executed} Pesquisa assistida (você): ${v.automation.assisted}`, "muted") : null,
+      r ? text("small", `Última pesquisa: ${r.at.slice(0, 10)} (${r.requests} consultas) · ${r.sources.map((s) => `${PEOPLE_SOURCE[s.kind] ?? s.kind}: ${PEOPLE_STATUS[s.status] ?? s.status}${s.found ? ` (${s.found} pessoa(s))` : ""}${s.note ? ` — ${s.note}` : ""}`).join(" · ")}${r.stale ? " · prazo vencido, pode pesquisar de novo" : ` · nova pesquisa após ${r.refreshAfter.slice(0, 10)}`}`) : text("small", "Ainda não pesquisada."),
       writable() && v.adherence.ok && (!r || r.stale)
         ? button("Pesquisar pessoas nas fontes permitidas", async () => {
             const x = await api(`/api/companies/${companyId}/people/research`, "POST", {});
@@ -3837,6 +3868,7 @@ function peoplePanel(companyId) {
             p.states.title === "cargo verificado" ? text("span", "cargo verificado", "tag") : null,
             p.stale ? text("span", "fonte vencida — reconferir", "tag warn") : null,
             text("small", `Por que: ${p.relevance}`),
+            p.buyer ? buyerReading(p.buyer) : null,
             p.purchaseEvidence ? el("small", {}, `Indício de responsabilidade de compra (não confirma): ${p.purchaseEvidence.note} · `, el("a", { href: p.purchaseEvidence.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte")) : null,
             el("small", {}, `Fonte: ${p.source.label} (verificado em ${p.source.verifiedAt.slice(0, 10)}) · `, el("a", { href: p.source.url, target: "_blank", rel: "noopener noreferrer" }, "abrir fonte")),
             p.employerNote ? text("small", p.employerNote) : null,

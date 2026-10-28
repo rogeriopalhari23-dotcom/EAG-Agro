@@ -371,7 +371,7 @@ async function route(request, env, rid, internalActor = null) {
   if (fsd && fsd[2] === "discovery/roles" && method === "POST") return response(await discovery.readCandidateRoles(request, env, actor, rid, fsd[1]));
   // Pessoas de compras (dois radares): pesquisa em fontes permitidas, aceite, descarte e registro manual.
   const ppl = path.match(/^\/api\/companies\/([^/]+)\/people(?:\/(research)|\/([^/]+)\/(accept|dismiss))?$/);
-  if (ppl && !ppl[2] && !ppl[3] && method === "GET") return response(await people.listPeople(env, actor, ppl[1]));
+  if (ppl && !ppl[2] && !ppl[3] && method === "GET") return response(await people.listPeople(env, actor, ppl[1], { productId: new URL(request.url).searchParams.get("productId") || null }));
   if (ppl && !ppl[2] && !ppl[3] && method === "POST") return response(await people.addPerson(request, env, actor, rid, ppl[1]), 201);
   if (ppl && ppl[2] === "research" && method === "POST") return response(await people.researchCompany(request, env, actor, rid, ppl[1]));
   if (ppl && ppl[4] === "accept" && method === "POST") return response(await people.acceptPerson(request, env, actor, rid, ppl[1], ppl[3]), 201);
@@ -411,6 +411,7 @@ async function route(request, env, rid, internalActor = null) {
   const chr = path.match(/^\/api\/companies\/([^/]+)\/channels\/research$/);
   if (chr && method === "POST") return response(await companyChannels.researchCompany(request, env, actor, rid, chr[1]));
   if (path === "/api/channels/research-batch" && method === "POST") return response(await companyChannels.researchBatch(request, env, actor, rid));
+  if (path === "/api/people/research-batch" && method === "POST") return response(await people.researchCompaniesBatch(request, env, actor, rid));
   const fsp = path.match(/^\/api\/foreign-searches\/([^/]+)\/people\/research$/);
   if (fsp && method === "POST") return response(await people.researchSearchBatch(request, env, actor, rid, fsp[1]));
   const cgl = path.match(/^\/api\/companies\/([^/]+)\/gleif$/);

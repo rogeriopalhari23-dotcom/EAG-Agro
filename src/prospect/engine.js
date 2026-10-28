@@ -544,6 +544,32 @@ const sizeRank = (profile, size) => {
 };
 
 // ---------------------------------------------------------------- nacional (motor de rodadas)
+// ---------------------------------------------------------------- responsáveis por compras (os dois mercados)
+// Lotes de 5 com retomada; cada empresa tem prazo próprio (reexecutar não consulta de novo). O que o Compass executa:
+// site oficial, aviso legal obrigatório e quadro societário. LinkedIn e busca web ficam como pesquisa assistida.
+const PEOPLE_ROUNDS_MAX = 30;
+async function peopleStep(ctx, { searchId = null, companyIds = [] }) {
+  const st = (ctx.state.peopleRead ??= { rounds: 0, researched: 0, added: 0, searchDone: !searchId, listDone: !companyIds.length });
+  if (st.done) return { outcome: "done" };
+  st.rounds++;
+  const r = !st.searchDone
+    ? await ctx.call(`/api/foreign-searches/${searchId}/people/research`, "POST", {})
+    : await ctx.call("/api/people/research-batch", "POST", { companyIds, limit: 5 });
+  if (!ok(r)) {
+    st.done = true;
+    ctx.log("evidence", "pending", `Pesquisa de responsáveis por compras: ${errText(r)}. Fica como pendência por empresa.`);
+    return { outcome: "pending" };
+  }
+  st.researched += r.data.researched ?? 0;
+  st.added += r.data.added ?? 0;
+  if (r.data.remaining && st.rounds < PEOPLE_ROUNDS_MAX) return { waitFor: "people", waitMs: 5_000 };
+  if (!st.searchDone) { st.searchDone = true; if (!st.listDone) return { waitFor: "people", waitMs: 1_000 }; }
+  else st.listDone = true;
+  st.done = true;
+  ctx.log("evidence", "ok", `Responsáveis por compras (site oficial, aviso legal obrigatório e quadro societário, lidos pelo Compass): ${st.researched} empresa(s) pesquisada(s), ${st.added} pessoa(s) nova(s) para conferência. Pessoa encontrada não é contato pronto: função de compras, alcance da commodity e autoridade ficam com o estado de cada evidência. LinkedIn e busca web só por pesquisa assistida.`);
+  return { outcome: "done" };
+}
+
 // ---------------------------------------------------------------- canais publicados (os dois mercados)
 // Lotes pequenos com retomada; a leitura vale 90 dias (falha, 7), então reexecutar não consulta de novo.
 const CHANNEL_ROUNDS_MAX = 20;
@@ -859,6 +885,9 @@ const NATIONAL = {
       for (const x of res.filter((y) => y.registration?.company_id && v.cnpjs.includes(String(y.registrationId ?? "").replace(/\D/g, "")))) sites.push({ companyId: x.registration.company_id, website, basis: "site que publica o CNPJ da empresa" });
     const ch = await channelsStep(ctx, { sites, companyIds: [...res.filter((y) => y.registration?.company_id).map((y) => y.registration.company_id), ...(state.existing?.items ?? []).map((x) => x.companyId)] });
     if (ch.waitFor) return ch;
+    // Responsáveis por compras (site oficial e quadro societário), nas empresas cadastradas e nas reaproveitadas.
+    const pp = await peopleStep(ctx, { companyIds: [...res.filter((y) => y.registration?.company_id).map((y) => y.registration.company_id), ...(state.existing?.items ?? []).map((x) => x.companyId)] });
+    if (pp.waitFor) return pp;
     ctx.log("evidence", without ? "partial" : "ok", `Evidências das fontes: uso da commodity comprovado em ${proved}, compra de terceiros comprovada em ${purchase} de ${res.length} (atividade registrada não comprova consumo). Canal geral publicado no site registrado em ${added} empresa(s); ${without} sem canal encontrado (pendência). Canal registrado não autoriza contato.`);
     return { outcome: without ? "partial" : "done" };
   },
@@ -1220,12 +1249,8 @@ const INTERNATIONAL = {
     return { outcome: failed ? "partial" : "done" };
   },
   async evidence(ctx) {
-    if (!ctx.state.peopleDone) {
-      const r = await ctx.call(`/api/foreign-searches/${ctx.state.searchId}/people/research`, "POST", {});
-      if (ok(r)) ctx.log("evidence", "ok", `Pessoas em fontes permitidas (aviso legal do site, nos países que o exigem): ${r.data.researched ?? 0} empresa(s) pesquisada(s), ${r.data.added ?? 0} registro(s) novo(s) para aceite da pessoa${r.data.remaining ? `; ${r.data.remaining} restante(s)` : ""}. Pessoa encontrada não vira contato sem aceite.`);
-      else ctx.log("evidence", "pending", `Pesquisa de pessoas: ${errText(r)}. Fica como pendência por empresa.`);
-      ctx.state.peopleDone = true;
-    }
+    const pp = await peopleStep(ctx, { searchId: ctx.state.searchId, companyIds: (ctx.state.existing?.items ?? []).map((x) => x.companyId) });
+    if (pp.waitFor) return pp;
     // Canais publicados no site oficial, em qualquer país (regra única; inclusive empresas já cadastradas reaproveitadas).
     return channelsStep(ctx, { searchId: ctx.state.searchId, companyIds: (ctx.state.existing?.items ?? []).map((x) => x.companyId) });
   },

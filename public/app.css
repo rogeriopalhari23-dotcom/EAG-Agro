@@ -3024,3 +3024,9 @@ details.complementary > summary {
 .row[hidden] {
   display: none;
 }
+
+/* Etiquetas longas (situação de canais e responsáveis) quebram linha em vez de estourar a largura no celular. */
+.tags .tag {
+  max-width: 100%;
+  white-space: normal;
+}

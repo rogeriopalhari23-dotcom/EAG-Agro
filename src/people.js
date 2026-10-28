@@ -15,8 +15,14 @@ import { validTimezone } from "./parameter-registry.js";
 import { impressumPeople, brasilApiCnpj, PEOPLE_REFRESH_DAYS } from "./adapters/people.js";
 import { AdapterError } from "./adapters/errors.js";
 import { productFor, productLinkStatement, productLinks } from "./contact-products.js";
+import { readPeople, normalizeTitle } from "./person-extraction.js";
+import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
+import { officialSite } from "./company-channels.js";
+import { commodityList } from "./catalog-names.js";
 
 const MAX_PEOPLE = 3;
+// Pessoas de compras lidas no site oficial podem passar do limite geral, até este total.
+const MAX_WITH_PURCHASING = 5;
 const BATCH = 5;
 const IMPRESSUM_COUNTRIES = new Set(["DE", "AT", "CH", "LI"]);
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
@@ -41,11 +47,13 @@ const TITLE_PT = [
   [/vorstand/i, "diretoria executiva"],
   [/prokurist/i, "procurador(a) com poderes de gestão"],
 ];
-export function titleLabel(title) {
+export function titleLabel(title, kind = "impressum") {
   if (!title) return title;
-  if (/^[\p{Script=Latin}\s().,/-]+$/u.test(title) && !/[äöüß]/i.test(title) && !TITLE_PT.some(([re]) => re.test(title))) return title;
-  const hit = TITLE_PT.find(([re]) => re.test(title));
-  return hit ? `${hit[1]} (cargo traduzido do aviso legal)` : "cargo publicado na fonte (idioma original)";
+  const hit = kind === "impressum" ? TITLE_PT.find(([re]) => re.test(title)) : null;
+  if (hit) return `${hit[1]} (cargo traduzido do aviso legal)`;
+  // Qualquer outra origem (2026-10-27): cargo normalizado em português pela regra única; sem regra segura, não confirmado.
+  const n = normalizeTitle(title);
+  return n.confirmed ? `${n.pt} (cargo normalizado pelo Compass)` : n.pt;
 }
 
 export async function nameHash(env, tenant, companyId, name) {
@@ -107,10 +115,10 @@ export async function impressumWithCache(env, website, at, f) {
   return { result: { ...payload, checkedAt: at, fromCache: false }, stmt };
 }
 
-async function findPeople(c, unit, deps, env, at) {
+async function findPeople(c, unit, deps, env, at, { siteOnly = false, commodities = [] } = {}) {
   const f = deps.fetch ?? fetch;
   const out = [];
-  if (c.country_code === "BR" || unit) {
+  if (!siteOnly && (c.country_code === "BR" || unit)) {
     const cnpj = unit?.cnpj ?? null;
     if (!cnpj) out.push({ kind: "registry_qsa", status: "skipped", note: "Sem CNPJ de unidade cadastrado." });
     else {
@@ -118,19 +126,28 @@ async function findPeople(c, unit, deps, env, at) {
       out.push({ kind: "registry_qsa", ...r, requests: 1, unitId: unit.id, headOnly: r.unit?.headOffice && unit.unit_role !== "consumer" });
     }
   }
-  if (c.website && IMPRESSUM_COUNTRIES.has(c.country_code)) {
+  if (!siteOnly && c.website && IMPRESSUM_COUNTRIES.has(c.country_code)) {
     const { result, stmt } = await impressumWithCache(env, c.website, at, f);
     if (stmt) deps.cacheStmts = [...(deps.cacheStmts ?? []), stmt];
     out.push({ kind: "impressum", ...result });
   }
-  else if (c.country_code !== "BR") out.push({ kind: "impressum", status: "skipped", note: c.website ? `País ${c.country_code} sem aviso legal padronizado; use a pesquisa assistida.` : "Empresa sem site registrado." });
+  // Site oficial da empresa, em qualquer país (2026-10-27): equipe, compras, contato e aviso legal; só pessoa com cargo
+  // publicado ao lado do nome (src/person-extraction.js).
+  const site = officialSite(c.website);
+  if (site) {
+    const r = await readPeople(site, deps.siteFetch ?? env.WEB_SITE_FETCH ?? f, { commodity: commodities[0] ?? null });
+    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, pages: r.pages });
+  } else out.push({ kind: "company_site", status: "skipped", note: c.website ? "O site registrado não é um site de empresa utilizável." : "Empresa sem site oficial registrado." });
   return out;
 }
 
 const relevanceOf = (kind, title) =>
   kind === "registry_qsa"
-    ? `${title} no QSA da Receita: administra a empresa; em PME costuma decidir ou aprovar compras — a validar.`
-    : `${titleLabel(title)} no aviso legal: representante legal; em PME costuma decidir ou aprovar compras — a validar.`;
+    ? `${titleLabel(title)} no quadro societário da Receita: administra a empresa; função de compras não comprovada (decisor provisório a validar).`
+    : `${titleLabel(title)} no aviso legal: representante legal; função de compras não comprovada (decisor provisório a validar).`;
+// Papel sugerido para quem vem do site: compras (com alcance não excluído) ou direção → decisor provisório; outra área
+// ou compras de outra categoria → outro papel. Autoridade comercial continua não confirmada.
+const siteRole = (p) => (["executive", "legal_rep"].includes(p.title.function) || (p.title.purchasing && !["other_category", "other_commodity"].includes(p.scope.scope)) ? "provisional_decision_maker" : "other");
 
 // POST /api/companies/:id/people/research — pesquisa pessoas numa empresa aderente (reaproveita pesquisa ainda válida).
 export async function researchCompany(request, env, actor, rid, companyId, deps = {}) {
@@ -142,59 +159,94 @@ export async function researchCompany(request, env, actor, rid, companyId, deps 
 async function research(env, actor, rid, c, deps) {
   const at = deps.now ?? now();
   const prev = await s(env, "SELECT * FROM people_research WHERE company_id=?", c.id).first();
-  if (prev && prev.refresh_after > at) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: JSON.parse(prev.sources_json), added: 0 };
+  const prevSources = prev ? JSON.parse(prev.sources_json) : [];
+  // Pesquisa válida: reaproveitada. Exceção única: a leitura do site oficial (nova em 2026-10-27) ainda não feita.
+  const siteMissing = !!c.website && !prevSources.some((x) => x.kind === "company_site");
+  if (prev && prev.refresh_after > at && !siteMissing) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: prevSources, added: 0 };
+  const siteOnly = !!(prev && prev.refresh_after > at && siteMissing);
   const adh = await adherence(env, actor.tenant_id, c.id);
   if (!adh.ok) return { companyId: c.id, skipped: true, reason: adh.reason, added: 0 };
+  const commodities = (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM demands WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity);
   const unit = await buyingUnit(env, actor.tenant_id, c.id);
   const started = Date.now();
   let found;
   try {
-    found = await findPeople(c, unit, deps, env, at);
+    found = await findPeople(c, unit, deps, env, at, { siteOnly, commodities });
   } catch (e) {
     if (e instanceof AdapterError) fail(e.retryable ? 503 : 502, `people_source_${e.kind}`, e.message);
     throw e;
   }
-  const existing = (await s(env, "SELECT name_hash,status FROM person_candidates WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).all()).results;
-  const hashes = new Set(existing.map((r) => r.name_hash));
+  const existing = (await s(env, "SELECT id,name_hash,status FROM person_candidates WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).all()).results;
+  const byHash = new Map(existing.map((r) => [r.name_hash, r.id]));
   let room = MAX_PEOPLE - existing.filter((r) => r.status !== "dismissed").length;
+  let purchasingRoom = MAX_WITH_PURCHASING - existing.filter((r) => r.status !== "dismissed").length;
   const stmts = [...(deps.cacheStmts ?? [])];
   deps.cacheStmts = [];
-  let added = 0;
-  const sources = [];
+  let added = 0, evidence = 0;
+  const sources = siteOnly ? prevSources.filter((x) => x.kind !== "company_site") : [];
+  const date = at.slice(0, 10);
   for (const src of found) {
     sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null });
-    for (const p of src.people ?? []) {
+    // Compras primeiro: a pessoa de compras entra mesmo quando o limite geral (3) já foi usado por representantes.
+    const list = [...(src.people ?? [])].sort((a, b) => (b.title?.purchasing ? 1 : 0) - (a.title?.purchasing ? 1 : 0));
+    for (const p of list) {
       const h = await nameHash(env, actor.tenant_id, c.id, p.name);
-      if (hashes.has(h) || room <= 0) continue;
-      hashes.add(h);
-      room--;
-      added++;
-      const scope = emailScope(src.email, p.name, src.kind);
-      stmts.push(
-        s(
-          env,
-          "INSERT INTO person_candidates(id,tenant_id,company_id,unit_id,name_encrypted,name_hash,title_encrypted,role_suggestion,relevance,source_kind,source_url,verified_at,refresh_after,email_encrypted,email_source_url,email_scope,phone_encrypted,phone_source_url,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          crypto.randomUUID(), actor.tenant_id, c.id, src.unitId ?? null, await encryptPii(p.name, env), h, await encryptPii(p.title, env),
-          "provisional_decision_maker", relevanceOf(src.kind, p.title), src.kind, src.url, at, addDays(at, PEOPLE_REFRESH_DAYS[src.kind]),
-          await encryptPii(src.email, env), src.email ? src.url : null, scope, await encryptPii(src.phone, env), src.phone ? src.url : null, actor.id,
-        ),
-      );
+      let personId = byHash.get(h);
+      const site = src.kind === "company_site";
+      const email = site ? p.email : src.email;
+      const scope = site ? (p.email ? "personal" : null) : emailScope(src.email, p.name, src.kind);
+      if (!personId) {
+        const purchasing = site && p.title?.purchasing;
+        if (purchasing ? purchasingRoom <= 0 : room <= 0) continue;
+        personId = crypto.randomUUID();
+        byHash.set(h, personId);
+        room--;
+        purchasingRoom--;
+        added++;
+        stmts.push(
+          s(
+            env,
+            "INSERT INTO person_candidates(id,tenant_id,company_id,unit_id,name_encrypted,name_hash,title_encrypted,role_suggestion,relevance,source_kind,source_url,verified_at,refresh_after,email_encrypted,email_source_url,email_scope,phone_encrypted,phone_source_url,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            personId, actor.tenant_id, c.id, src.unitId ?? null, await encryptPii(p.name, env), h, await encryptPii(site ? p.titleRaw : p.title, env),
+            site ? siteRole(p) : "provisional_decision_maker",
+            site ? `${p.title.pt} no site oficial da empresa — ${p.scope.pt}.` : relevanceOf(src.kind, p.title),
+            src.kind, site ? p.url : src.url, at, addDays(at, PEOPLE_REFRESH_DAYS[src.kind]),
+            await encryptPii(email, env), email ? (site ? p.url : src.url) : null, email ? scope : null, await encryptPii(site ? p.phone : src.phone, env), (site ? p.phone : src.phone) ? (site ? p.url : src.url) : null, actor.id,
+          ),
+        );
+      }
+      // Evidência por dimensão (histórico: leitura diferente vira outra linha; igual não duplica).
+      const person = site ? { ...p, emailScope: p.email ? "personal" : null } : { name: p.name, titleRaw: p.title, email: src.email, emailScope: scope, phone: null, lang: src.kind === "impressum" ? "de" : "pt" };
+      const tenantNameHash = await nameHash(env, actor.tenant_id, "", p.name);
+      for (const r of evidenceRows(person, { kind: src.kind, date, commodities })) {
+        evidence++;
+        stmts.push(s(env, "INSERT OR IGNORE INTO person_evidence(id,tenant_id,company_id,person_id,dimension,state,summary,detail_json,commodity,source_kind,source_url,source_lang,translated,fact_date,recorded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          crypto.randomUUID(), actor.tenant_id, c.id, personId, r.dimension, r.state, r.summary, JSON.stringify(r.dimension === "identity" ? { ...r.detail, tenantNameHash } : r.detail), r.commodity, src.kind, (site ? p.url : src.url) ?? "", person.lang ?? null, r.translated ? 1 : 0, date, actor.id));
+      }
+    }
+    // Leitura completa do site sem uma pessoa antes lida nele: vínculo atual não confirmado (o anterior fica no histórico).
+    if (src.kind === "company_site" && ["ok", "not_found"].includes(src.status)) {
+      const seen = new Set(await Promise.all((src.people ?? []).map((p) => nameHash(env, actor.tenant_id, c.id, p.name))));
+      const before = (await s(env, "SELECT DISTINCT pc.id,pc.name_hash FROM person_candidates pc JOIN person_evidence pe ON pe.person_id=pc.id AND pe.source_kind='company_site' WHERE pc.tenant_id=? AND pc.company_id=?", actor.tenant_id, c.id).all()).results;
+      for (const b of before.filter((x) => !seen.has(x.name_hash)))
+        stmts.push(s(env, "INSERT OR IGNORE INTO person_evidence(id,tenant_id,company_id,person_id,dimension,state,summary,detail_json,commodity,source_kind,source_url,fact_date,recorded_by) VALUES (?,?,?,?,'employment','not_confirmed',?,'{}','','company_site',?,?,?)",
+          crypto.randomUUID(), actor.tenant_id, c.id, b.id, `não aparece mais nas páginas do site lidas em ${date} (vínculo atual não confirmado; o anterior fica no histórico)`, src.url ?? "", date, actor.id));
     }
   }
   const requests = found.reduce((n, x) => n + (x.requests ?? 0), 0);
   // Prazo da fonte mais curta que respondeu; sem fonte útil, tenta de novo em 30 dias.
-  const okDays = found.filter((x) => x.status === "ok").map((x) => PEOPLE_REFRESH_DAYS[x.kind]);
+  const okDays = found.filter((x) => ["ok", "not_found"].includes(x.status)).map((x) => PEOPLE_REFRESH_DAYS[x.kind]);
   const days = okDays.length ? Math.min(...okDays) : 30;
   stmts.push(
     s(
       env,
       "INSERT INTO people_research(company_id,tenant_id,researched_at,refresh_after,sources_json,requests,duration_ms,researched_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(company_id) DO UPDATE SET researched_at=excluded.researched_at,refresh_after=excluded.refresh_after,sources_json=excluded.sources_json,requests=excluded.requests,duration_ms=excluded.duration_ms,researched_by=excluded.researched_by",
-      c.id, actor.tenant_id, at, addDays(at, days), JSON.stringify(sources), requests, Date.now() - started, actor.id,
+      c.id, actor.tenant_id, at, siteOnly ? prev.refresh_after : addDays(at, days), JSON.stringify(sources), requests, Date.now() - started, actor.id,
     ),
-    auditStatement(env, actor, rid, "people.researched", "company", c.id, { added, requests, sources: sources.map((x) => `${x.kind}:${x.status}`) }),
+    auditStatement(env, actor, rid, "people.researched", "company", c.id, { added, evidence, requests, sources: sources.map((x) => `${x.kind}:${x.status}`), channel: actor.role === "system" ? "automation" : "user" }),
   );
   await commit(env, stmts);
-  return { companyId: c.id, reused: false, added, requests, sources };
+  return { companyId: c.id, reused: false, added, evidence, requests, sources };
 }
 
 // POST /api/foreign-searches/:id/people/research — lote pequeno das empresas aderentes da busca ainda não pesquisadas.
@@ -209,7 +261,7 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
       `SELECT c.* FROM foreign_search_candidates fc JOIN companies c ON c.id=fc.company_id
        JOIN buyer_profiles bp ON bp.company_id=c.id AND bp.tenant_id=c.tenant_id AND bp.product_id=? AND bp.unit_key=''
        LEFT JOIN people_research pr ON pr.company_id=c.id
-       WHERE fc.search_id=? AND fc.status='active' AND c.tenant_id=? AND bp.icp_status IN ('in_icp','pending_size','out_small','out_giant','out_trader') AND (pr.company_id IS NULL OR pr.refresh_after<=?)
+       WHERE fc.search_id=? AND fc.status='active' AND c.tenant_id=? AND bp.icp_status IN ('in_icp','pending_size','out_small','out_giant','out_trader') AND (pr.company_id IS NULL OR pr.refresh_after<=? OR (c.website IS NOT NULL AND pr.sources_json NOT LIKE '%"company_site"%'))
        ORDER BY fc.priority='secondary', CASE bp.icp_status WHEN 'in_icp' THEN 0 WHEN 'pending_size' THEN 1 WHEN 'out_small' THEN 2 WHEN 'out_giant' THEN 3 WHEN 'out_trader' THEN 4 ELSE 5 END, fc.added_at LIMIT ?`,
       x.product_id, x.id, actor.tenant_id, at, BATCH,
     ).all()
@@ -225,12 +277,41 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
   const remaining = (
     await s(
       env,
-      `SELECT COUNT(*) n FROM foreign_search_candidates fc JOIN buyer_profiles bp ON bp.company_id=fc.company_id AND bp.product_id=? AND bp.unit_key='' LEFT JOIN people_research pr ON pr.company_id=fc.company_id
-       WHERE fc.search_id=? AND fc.status='active' AND bp.icp_status IN ('in_icp','pending_size','out_small','out_giant','out_trader') AND (pr.company_id IS NULL OR pr.refresh_after<=?)`,
+      `SELECT COUNT(*) n FROM foreign_search_candidates fc JOIN buyer_profiles bp ON bp.company_id=fc.company_id AND bp.product_id=? AND bp.unit_key='' JOIN companies c ON c.id=fc.company_id LEFT JOIN people_research pr ON pr.company_id=fc.company_id
+       WHERE fc.search_id=? AND fc.status='active' AND bp.icp_status IN ('in_icp','pending_size','out_small','out_giant','out_trader') AND (pr.company_id IS NULL OR pr.refresh_after<=? OR (c.website IS NOT NULL AND pr.sources_json NOT LIKE '%"company_site"%'))`,
       x.product_id, x.id, at,
     ).first()
   ).n;
   return { researched: results.length, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining };
+}
+
+// POST /api/people/research-batch { companyIds, limit } — lote das empresas cadastradas pela rodada ou reaproveitadas
+// (nacional e internacional), com a mesma triagem de aderência e o mesmo prazo; reexecutar não consulta de novo.
+export async function researchCompaniesBatch(request, env, actor, rid, deps = {}) {
+  requireRole(actor, WRITE_ROLES);
+  const i = await bodyJson(request);
+  const limit = Math.min(Math.max(Number(i.limit) || BATCH, 1), 10);
+  const at = deps.now ?? now();
+  const ids = [...new Set((Array.isArray(i.companyIds) ? i.companyIds : []).map(String))].slice(0, 500);
+  const due = [];
+  for (const id of ids) {
+    const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
+    if (!c) continue;
+    const pr = await s(env, "SELECT refresh_after,sources_json FROM people_research WHERE company_id=?", id).first();
+    const siteMissing = !!c.website && !(pr ? JSON.parse(pr.sources_json) : []).some((x) => x.kind === "company_site");
+    if (pr && pr.refresh_after > at && !siteMissing) continue;
+    if (!(await adherence(env, actor.tenant_id, id)).ok) continue;
+    due.push(c);
+  }
+  const results = [];
+  for (const c of due.slice(0, limit)) {
+    try {
+      results.push(await research(env, actor, rid, c, deps));
+    } catch (e) {
+      results.push({ companyId: c.id, error: e.message });
+    }
+  }
+  return { researched: results.length, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
 }
 
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.
@@ -247,6 +328,14 @@ export async function listPeople(env, actor, companyId, deps = {}) {
   const at = deps.now ?? now();
   const research = await s(env, "SELECT * FROM people_research WHERE company_id=?", c.id).first();
   const rows = (await s(env, "SELECT * FROM person_candidates WHERE tenant_id=? AND company_id=? ORDER BY status='dismissed', created_at", actor.tenant_id, c.id).all()).results;
+  // Evidência por dimensão (2026-10-27) e a commodity pedida (produto), para a relação com a commodity.
+  const evRows = (await s(env, "SELECT * FROM person_evidence WHERE tenant_id=? AND company_id=?", actor.tenant_id, c.id).all()).results;
+  const labels = new Map(commodityList((await s(env, "SELECT * FROM products WHERE tenant_id=?", actor.tenant_id).all()).results).map((x) => [x.code, x.label]));
+  const commodity = deps.productId ? (await s(env, "SELECT commodity FROM products WHERE tenant_id=? AND id=?", actor.tenant_id, deps.productId).first())?.commodity ?? null : null;
+  // Mesmo nome em outra empresa cadastrada: homônimo ou mudança de empresa — nunca fundido; vai para conferência.
+  const tenantHashes = evRows.filter((r) => r.dimension === "identity").map((r) => [r.person_id, JSON.parse(r.detail_json || "{}").tenantNameHash]).filter(([, h]) => h);
+  const elsewhere = new Set();
+  for (const [, h] of tenantHashes) if ((await s(env, "SELECT 1 x FROM person_evidence WHERE tenant_id=? AND company_id<>? AND dimension='identity' AND detail_json LIKE ?", actor.tenant_id, c.id, `%"tenantNameHash":"${h}"%`).first())) elsewhere.add(h);
   const verifs = (
     await s(env, "SELECT v.contact_id,v.verification_type,v.status FROM contact_verifications v JOIN contacts ct ON ct.id=v.contact_id AND ct.tenant_id=v.tenant_id WHERE v.tenant_id=? AND ct.company_id=? ORDER BY v.verified_at,v.rowid", actor.tenant_id, c.id).all()
   ).results;
@@ -278,7 +367,7 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       approval: approval(r.contact_id),
     };
     people.push({
-      id: r.id, name, title: titleLabel(title), relevance: r.relevance, roleSuggestion: r.role_suggestion,
+      id: r.id, name, title: titleLabel(title, r.source_kind), relevance: r.relevance, roleSuggestion: r.role_suggestion,
       source: { kind: r.source_kind, label: SOURCE_LABEL[r.source_kind], url: r.source_url, verifiedAt: r.verified_at },
       stale: r.refresh_after <= at, staleNote: r.refresh_after <= at ? "Vínculo e cargo verificados há mais que o prazo da fonte: reconfira antes de usar." : null,
       status: r.status, contactId: r.contact_id, states,
@@ -292,6 +381,20 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       products: ct ? (links.get(ct.id) ?? []).map((l) => ({ productId: l.productId, label: l.label, role: l.role, authorityConfirmed: authorityFor.has(`${ct.id}|${l.productId}`) })) : [],
       linkedin: ct?.linkedin_url_encrypted ? await decryptPii(ct.linkedin_url_encrypted, env) : linkedinProfile(r),
       employerNote: `Vínculo com a empresa segundo a fonte de ${r.verified_at.slice(0, 10)}; não confirma que continua no cargo hoje.`,
+      // Leitura por dimensão: identidade, vínculo, cargo e função, commodity, contato — cada uma com fonte, data e estado.
+      buyer: (() => {
+        const mine = evRows.filter((e) => e.person_id === r.id);
+        if (!mine.length) return null;
+        const b = personReading(mine, { commodity });
+        const h = tenantHashes.find(([pid]) => pid === r.id)?.[1];
+        if (h && elsewhere.has(h)) b.review.push("mesmo nome em outra empresa cadastrada: homônimo ou mudança de empresa — não fundido; conferir");
+        // Sem produto pedido: a leitura de cada commodity com evidência, separadas (café não vale para milho).
+        const byCommodity = [...new Set(mine.filter((e) => e.dimension === "commodity").map((e) => e.commodity))].map((code) => {
+          const x = personReading(mine, { commodity: code });
+          return { commodity: code, label: labels.get(code) ?? code, level: x.level, levelLabel: LEVEL_LABEL[x.level], ...x.commodity };
+        });
+        return { ...b, levelLabel: LEVEL_LABEL[b.level], byCommodity, dimensions: DIMENSION_LABEL, history: mine.sort((x, y) => (x.fact_date < y.fact_date ? 1 : -1)).map((e) => ({ dimension: e.dimension, state: e.state, summary: e.summary, source: e.source_url, sourceKind: e.source_kind, date: e.fact_date, commodity: e.commodity || null, translated: !!e.translated })) };
+      })(),
     });
   }
   // Canais gerais publicados da empresa (não são pessoas): só servem à ficha de identificação do responsável.
@@ -311,6 +414,11 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       acceptedRelevant: people.filter((p) => p.status === "accepted").length,
       approvedRecipients: people.filter((p) => p.states.approval === "destinatário aprovado para abordagem").length + channels.filter((x) => x.approval === "destinatário aprovado para abordagem").length,
       emailsValidated: people.filter((p) => p.email?.validation === "valid").length,
+    },
+    // O que o Compass executa sozinho × o que depende de você (pesquisa assistida, nunca apresentada como automática).
+    automation: {
+      executed: "O Compass lê sozinho o site oficial da empresa (equipe, compras, contato, aviso legal), o aviso legal obrigatório (Alemanha, Áustria, Suíça, Liechtenstein) e o quadro societário da Receita (Brasil), em lotes e com prazo de atualização.",
+      assisted: "LinkedIn e busca web: só por pesquisa assistida, aberta por você (sem login automatizado, sem extração e sem busca paga). O que você confirmar entra com a fonte, como registro manual.",
     },
     assisted: assistedLinks(c, { commodities: (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM demands WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity) }),
     notice: "Pessoa encontrada em fonte pública é contato a validar. Aceitar um contato não confirma poder de compra nem autoriza envio: cargo e poder de compra só valem com verificação registrada, e cada destinatário precisa de ficha aprovada. Nenhum e-mail é deduzido do domínio; telefone publicado não autoriza WhatsApp. LinkedIn só por consulta manual.",

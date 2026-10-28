@@ -232,6 +232,9 @@ test("internacional: indicadores → seleção e busca pela política (R12.7) �
   // Canais publicados (2026-10-27): toda empresa cadastrada na busca tem leitura de canais registrada (ou a pendência).
   assert.ok(j.events.some((e) => e.step === "evidence" && /Canais publicados no site oficial/.test(e.message)), JSON.stringify(j.events.filter((e) => e.step === "evidence")));
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM foreign_search_candidates fc LEFT JOIN channel_research cr ON cr.company_id=fc.company_id WHERE cr.company_id IS NULL").get().n, 0);
+  // Responsáveis por compras (2026-10-27): pesquisa em lotes no fluxo, separada da pesquisa assistida.
+  assert.ok(j.events.some((e) => e.step === "evidence" && /Responsáveis por compras \(site oficial, aviso legal obrigatório e quadro societário, lidos pelo Compass\)/.test(e.message) && /pesquisa assistida/.test(e.message)));
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM contacts WHERE contact_kind='person'").get().n, 0, "pessoa encontrada não vira contato");
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM campaigns WHERE status='active'").get().n, 0, "campanha nasce em rascunho");
   // R12.7 com a autorização delimitada: seleção, autorização e encaminhamento pela política (automação), sem clique.
   assert.deepEqual(actions, []);
