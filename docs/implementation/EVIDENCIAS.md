@@ -4251,3 +4251,24 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - 4 empresas dependem de pesquisa assistida.
   - Três ajustes da regra vieram da 1ª leitura. Detalhe anônimo em `revisao-2026-10-22/RESPONSAVEIS-COMPRAS-20261027.md`.
 - Nenhuma consulta paga, Brave, LinkedIn automatizado, diário real, publicação, produção, exploração contínua ou contato.
+
+## 2026-10-27 — Revisão dos responsáveis por compras (trader, e-mail, limite, pesquisa assistida)
+
+- **Corrigido:**
+  - o cargo de trader passou a contar como atuação comercial pertinente, com a responsabilidade por compras não confirmada. A compra só fica sustentada com cargo de compras ou responsabilidade dita na fonte;
+  - o e-mail passou a valer pela associação explícita na entrada da pessoa, e não pelo nome no endereço. Caixa de setor continua canal do setor;
+  - a prioridade agora é aplicada antes do corte, entre todas as fontes;
+  - os textos distinguem o que é automático, o que é pesquisa assistida e o que está indisponível (sem afirmar que todo perfil do LinkedIn exige login).
+- **Totais corrigidos da amostra de 27/10** (mesmas páginas guardadas, sem consulta nova; 8 pessoas avaliadas):
+  - compra sustentada: 0;
+  - indício de compra: 1;
+  - só atuação comercial pertinente: 2;
+  - contato publicado da pessoa: 0;
+  - na trader: 7 extraídas e avaliadas, 3 gravadas e exibidas, 4 não gravadas pelo limite.
+  - O relatório anterior contava 1 função de compras comprovada; o erro foi corrigido.
+- **Achado:** o aviso legal da trader declara oposição ao uso comercial dos dados das pessoas do site. O reconhecimento automático fica como próxima melhoria; nenhum contato foi criado.
+- **Testes:**
+  - `tests/responsaveis-compras.test.mjs` (6);
+  - `ui-responsaveis` no Edge;
+  - suíte completa com a ponte 677 + 2 + 37, 0 falhas.
+- Nenhuma publicação, produção, consulta paga, Brave, exploração contínua ou contato.

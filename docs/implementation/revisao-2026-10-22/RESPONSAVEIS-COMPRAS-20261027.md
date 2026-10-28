@@ -9,11 +9,15 @@ Continuação de `a0475a9`. Ambiente local e isolado, fontes gratuitas, sem Brav
 | **Executado pelo Compass** | Site oficial da empresa, em qualquer país | Página inicial e até 4 páginas do mesmo domínio: equipe, compras, contato, quem somos, aviso legal. Leitor seguro e robots.txt |
 | **Executado pelo Compass** | Aviso legal obrigatório (DE, AT, CH, LI) | Já existia; agora grava as dimensões abaixo |
 | **Executado pelo Compass** | Quadro societário da Receita (Brasil, por CNPJ) | Já existia; agora grava as dimensões abaixo |
-| **Pesquisa assistida, feita por você** | LinkedIn e busca web | Links montados pelo nome exato da empresa e pelas funções de compras no idioma do mercado, abertos por você. O que você confirmar entra como registro manual com fonte |
+| **Pesquisa assistida, fora do fluxo automático** | LinkedIn e busca web | Links montados pelo nome exato da empresa e pelas funções de compras no idioma do mercado. Quem abre é uma pessoa ou um agente com ferramenta permitida e autorização vigente, e essa intervenção fica identificada no resultado. O que for confirmado entra como registro manual com fonte |
+| **Indisponível no Compass** | Integração com o LinkedIn | O projeto não tem acesso autorizado ao LinkedIn (sem API contratada). Automação e extração são vedadas pelo contrato de uso do LinkedIn, e nada é consultado lá automaticamente |
+| **Indisponível no Compass** | Busca web complementar (Brave) | Bloqueada pela decisão vigente sobre o direito de armazenamento |
+| **Indisponível no Compass** | Bases pagas (registros aduaneiros, diretórios profissionais) | Sem contratação |
 
-- **LinkedIn fora do automático:** não há meio permitido. A busca exige login, e o contrato do LinkedIn proíbe automação e extração.
-- **Brave:** continua bloqueada.
-- **Na tela e no registro do motor**, as duas modalidades aparecem separadas. Uma busca externa manual nunca é apresentada como funcionalidade da plataforma.
+- **Revisão de 27/10:**
+  - **LinkedIn:** nesta avaliação não houve nenhuma consulta ao LinkedIn, nem manual nem automática. A versão anterior deste relatório dizia que "a busca exige login". O correto é o que está acima: não há integração autorizada, e a automação é vedada. Perfis individuais podem estar públicos, mas não foram abertos aqui.
+  - **Ferramentas do agente:** nesta sessão, o agente tem ferramentas de busca e leitura web que poderiam ajudar na pesquisa assistida. Elas não foram usadas nesta etapa. Se forem usadas, o resultado precisa dizer que foi ajuda do agente, não automação do Compass.
+- **Na tela e no registro do motor**, as modalidades aparecem separadas: executado pelo Compass, pesquisa assistida e indisponível. Uma busca externa manual nunca é apresentada como funcionalidade da plataforma.
 
 ## 2. Regra
 
@@ -26,16 +30,27 @@ Regra em `src/person-extraction.js` e `src/buyer-research.js`.
 - **Evidência por dimensão** (migração 0053, `person_evidence`), cada uma com fonte, data e estado (sustentado pela fonte, indício, não confirmado, indício de vínculo encerrado, fontes divergentes):
   - **identidade e correspondência com a empresa:** página do domínio oficial, aviso legal ou registro;
   - **vínculo:** atual na data da fonte. "Ex-", "former" e "até 2021" são indício de vínculo encerrado. Quem sumiu de uma leitura completa fica como vínculo atual não confirmado, e o vínculo anterior continua no histórico;
-  - **cargo e função:** normalizados em português, com inglês e espanhol (compras, gerente de compras, matérias-primas, importação, categoria, trader da commodity, direção, representante legal, outra área). Sem regra segura, "função não confirmada";
+  - **cargo e função:** normalizados em português, com inglês e espanhol (compras, gerente de compras, matérias-primas, importação, categoria, trader, direção, representante legal, outra área). Sem regra segura, "função não confirmada";
+  - **responsabilidade por compras** (revisão de 27/10), em três estados distintos, iguais para qualquer commodity e idioma:
+    - **sustentada:** cargo de compras publicado, ou descrição da pessoa que lhe atribui a responsabilidade atual de comprar. Exemplos: "verantwortlich für den Einkauf", "responsible for purchasing", "se encarga de las compras", "è responsabile degli acquisti";
+    - **indício:** a descrição menciona atuação em compras, como "viele Jahre im Ein- und Verkauf", sem atribuir a responsabilidade atual;
+    - **só atuação comercial pertinente:** cargo de trader ou descrição de comércio. O cargo sustenta a relação com a commodity quando a cita ("Coffee-Trader"), mas não diz se a pessoa compra, vende ou faz os dois. A pessoa fica "atuação comercial com esta commodity (responsabilidade por compras não confirmada)": não é descartada, e a relação com a commodity não se perde;
+    - palavra composta solta não conta. Exemplo: "Einkaufszeitpunkte", o momento de compra dos clientes;
+    - a autoridade para negociar ou aprovar compra é outra dimensão e continua "não confirmada";
   - **relação com a commodity,** uma por commodity:
     - declarada na linha do cargo;
     - indício pela descrição ou por "matérias-primas";
     - outra categoria (informática, embalagens…) ou outra commodity: não vale;
     - sem categoria: alcance desconhecido;
-  - **contato profissional:**
-    - só o e-mail com o nome da pessoa, publicado junto dela; o geral da empresa nunca vira contato pessoal;
-    - e-mail com o nome em outro domínio fica para revisão;
-    - telefone no bloco da pessoa é indício (pode ser o da empresa).
+  - **contato profissional**, pela associação explícita publicada na fonte (revisão de 27/10; antes valia o nome no endereço):
+    - vale o e-mail publicado na **entrada da pessoa**, isto é, na linha do nome e nas seguintes, até o próximo nome. Vale mesmo sem o nome no endereço;
+    - o nome no endereço, sozinho e fora da entrada, não associa;
+    - endereço compartilhado ou de setor (info@, compras@, ventas…@) continua canal do setor, mesmo junto do nome de um funcionário;
+    - o e-mail geral nunca vira contato pessoal;
+    - outro domínio ou nome de outra pessoa no endereço: conferência, sem dedução;
+    - e-mail do aviso legal com o nome da pessoa é contato da empresa, com a associação à pessoa a conferir;
+    - telefone na entrada da pessoa é indício (pode ser o da empresa);
+    - "publicado" não é identidade confirmada nem endereço validado para envio. As três coisas continuam separadas.
 - **Representante legal, sócio ou diretor:** a função de compras fica "não comprovada". O papel sugerido continua "decisor provisório", pela regra já aprovada da skill.
 - **Autoridade comercial:** sempre "não confirmada", até verificação registrada. Não se exige declaração pública de poder de decisão.
 - **Identidade:**
@@ -51,6 +66,12 @@ Regra em `src/person-extraction.js` e `src/buyer-research.js`.
   - a etapa de evidências do motor pesquisa em lotes de 5, com retomada: na busca internacional, nas empresas cadastradas pela rodada e nas reaproveitadas;
   - a mesma triagem de aderência e o mesmo prazo (180 dias) se aplicam;
   - empresas pesquisadas antes desta etapa recebem só a leitura do site, uma vez;
+  - **limite por empresa** (revisão de 27/10):
+    - todas as pessoas extraídas, de todas as fontes, são avaliadas e ordenadas **antes** do corte: compras sustentadas; atuação comercial ou compras com a commodity; indícios; direção e representante legal; outras áreas e compras de outra categoria;
+    - são gravadas até 5 quando há alguém pertinente e até 3 nas demais faixas;
+    - as não gravadas ficam só contadas na fonte (extraídas, avaliadas, pertinentes, gravadas, não gravadas pelo limite);
+    - a tela exibe as gravadas;
+    - antes, a ordem considerava só o cargo de compras dentro de cada fonte. Um representante do aviso legal, ou alguém de outra área citado antes na página, podia tomar a vaga de uma pessoa com atuação comercial pertinente;
   - reabrir a tela não pesquisa nada, e o detalhe por empresa carrega só quando aberto.
 - **Tela** (cartão do Radar e painel da empresa):
   - situação da empresa para a commodity da busca;
@@ -102,6 +123,53 @@ Regra em `src/person-extraction.js` e `src/buyer-research.js`.
 
 A amostra é pequena e não mede cobertura.
 
+### Revisão de 27/10: duas inferências corrigidas
+
+A revisão reaproveitou as páginas guardadas da mesma amostra: nenhuma consulta nova, nenhum mercado repetido. O resultado acima foi mantido como registro; a tabela abaixo o substitui.
+
+- **"Coffee-Trader" contado como função de compras comprovada: errado.**
+  - A descrição dessa pessoa diz que ela negocia café de várias origens e abastece torrefações. É atuação comercial, sem atribuição explícita de compra.
+  - O diretor tem "por muitos anos em compra e venda" no comércio de café verde: experiência passada, que fica como indício de compras.
+  - Na pessoa de "comércio e logística", a descrição diz "como trader" e cita "momentos de compra" dos clientes. A regra anterior tomaria isso como compras dela; agora é atuação comercial.
+- **"Só entra o e-mail com o nome da pessoa": critério errado.** O critério passou a ser a associação explícita na entrada da pessoa (seção 2). Na amostra, nenhuma entrada de pessoa publica e-mail. O site da trader só mostra o endereço geral no rodapé.
+
+| # | Mercado | Pessoas avaliadas | Compra sustentada | Indício de compra | Só atuação comercial pertinente | Commodity declarada | Contato publicado da pessoa |
+|---|---|---|---|---|---|---|---|
+| 4 | Alemanha, pequena (café) | 1 (representante legal) | 0 | 0 | 0 | 0 | 0 (só o e-mail geral, no aviso legal) |
+| 5 | Alemanha, trader (café) | 7 | 0 | 1 (diretor, experiência passada) | 2 (trader com café no cargo; trader pela descrição) | 1 | 0 |
+| 1–3 | Itália e Espanha | 0 | — | — | — | — | — |
+
+**Totais corrigidos** (5 empresas, 8 pessoas avaliadas):
+- função de compras **sustentada**: 0 pessoas;
+- **indício** de compras: 1;
+- **só atuação comercial** pertinente: 2, uma com a relação com o café sustentada pelo cargo;
+- contato profissional publicado da própria pessoa: 0;
+- autoridade comercial confirmada: 0.
+
+**Limite na trader**, medido pela pesquisa do Compass num banco local, com as páginas guardadas:
+
+| Etapa | Pessoas |
+|---|---|
+| Extraídas | 7 (aviso legal lido, sem nome de pessoa; 7 na página de equipe) |
+| Avaliadas | 7 |
+| Pertinentes | 3 |
+| Gravadas e exibidas | 3 (as pertinentes) |
+| Não gravadas pelo limite | 4 (finanças, logística, qualidade, contabilidade) |
+
+Com a ordem anterior, a pessoa de comércio e logística, que se descreve como trader, teria perdido a vaga para a de finanças. A correção está na regra e tem teste.
+
+**Achado da evidência preservada:** o aviso legal da trader declara oposição ao uso comercial dos dados da empresa e das pessoas citadas no site, salvo consentimento ou relação comercial existente.
+- Esta etapa não cria contato e os bloqueios ficam como estão. A declaração precisa ser respeitada em qualquer abordagem futura.
+- O Compass ainda não reconhece essas cláusulas sozinho. Fica registrado como próxima melhoria (seção 5), não implementado agora.
+
+**O que ainda depende de pesquisa assistida ou confirmação futura:**
+- Itália, as 2 da Espanha e a pequena alemã: nenhuma pessoa de compras nas fontes automáticas;
+- na trader:
+  - confirmar com a própria empresa quem compra o café (a trader ou o diretor);
+  - o canal profissional da pessoa;
+  - a autoridade comercial;
+  - o respeito à oposição declarada no aviso legal.
+
 ## 4. Testes
 
 - **Simulados:**
@@ -111,6 +179,16 @@ A amostra é pequena e não mede cobertura.
 - **Suíte completa com a ponte:** 674 + 2 + 37, 0 falhas.
 - **Navegador (Edge, uma prévia em memória por teste, encerrada):** `tests/ui-responsaveis.mjs` OK em 1440 e 390 px. `ui-canais`, `ui-papel-comercial` e `ui-smoke` também OK.
 - **Ajuste de tela feito pelo teste:** a etiqueta longa passou a quebrar linha, em vez de estourar a largura no celular.
+- **Revisão de 27/10:**
+  - **Testes simulados** (`tests/responsaveis-compras.test.mjs`, agora com 6 testes):
+    - trader sem atribuição de compras (relação com a commodity mantida, compra não confirmada, autoridade à parte);
+    - responsabilidade explícita em alemão, inglês, espanhol e italiano;
+    - trader de grãos em espanhol;
+    - palavra composta solta;
+    - associação de e-mail: entrada sem o nome no endereço, caixa de setor, nome de outra pessoa, outro domínio e nome fora da entrada;
+    - prioridade antes do corte entre as fontes, com a contagem por etapa.
+  - **Suíte completa com a ponte, uma vez no código final:** 677 + 2 + 37, 0 falhas.
+  - **Tela:** `ui-responsaveis` no Edge, em 1440 e 390 px. O texto da atuação comercial, o do contato e o de pesquisa assistida/indisponível mudaram.
 
 ## 5. Migração e limitações
 
@@ -119,5 +197,7 @@ A amostra é pequena e não mede cobertura.
 - **Ordem dos nomes:** nomes com ordem incomum (sobrenome antes) ou com uma palavra só não são reconhecidos.
 - **Idiomas dos cargos:** alemão, inglês, português, espanhol, italiano, francês e neerlandês. Fora disso, a função fica não confirmada.
 - **Registros oficiais de dirigentes** (França, Noruega) e fontes profissionais públicas além do site: não integrados nesta etapa.
-- **Limite por empresa:** 5 pessoas quando há compras (3 sem). Equipes grandes podem ficar parcialmente lidas.
+- **Limite por empresa:** 5 pessoas quando há alguém pertinente (3 nas demais faixas), com prioridade antes do corte. As não gravadas ficam só contadas.
+- **Oposição ao uso comercial declarada no aviso legal** (achado da revisão de 27/10): ainda não é reconhecida automaticamente como restrição. É próxima melhoria, e até lá vale a conferência humana prevista nas fichas.
+- **Responsabilidade descrita na página:** só é reconhecida em frases como "responsável por compras" nos idiomas da regra. Outras formulações ficam como indício ou não reconhecidas.
 - **Nada aqui libera contato:** T11, sanções, supressões, fichas, aprovações e regras de envio continuam valendo.
