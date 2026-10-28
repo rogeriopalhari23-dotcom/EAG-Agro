@@ -12,7 +12,7 @@ import { provenanceHeaders } from "../provenance.js";
 import { DEFAULT_PROFILE, POLICY_TEMPLATE, uncoveredLimitations, AMENDMENT } from "./defaults.js";
 import { readCompanySite } from "./site.js";
 import { siteTransport, hostOf, withScheme, NO_SITE_TRANSPORT } from "../site-verification.js";
-import { siteRead, siteCapability } from "../site-reader.js";
+import { siteRead, siteCapability, REQUESTER_HEADER, expireRequestsStatement } from "../site-reader.js";
 // Espera pelo computador de pesquisa (executor de leitura, src/site-reader.js): intervalos crescentes e prazo máximo,
 // sem consulta contínua; vencido o prazo, a etapa segue com a pendência registrada (o resultado ainda é aplicado na chegada).
 const SITE_WAIT_STEPS_MS = [120_000, 300_000, 900_000, 1_800_000, 3_600_000];
@@ -453,7 +453,7 @@ export async function runJob(env, jobId, deps = {}) {
     const ctx = {
       env, job: j, input: parse(j.input_json, {}), state, policy, profile: profile ? parse(profile.profile_json) : DEFAULT_PROFILE, profileVersion: profile?.version ?? 0,
       fetch: deps.fetch ?? fetch, now: () => deps.now?.() ?? now(), log, actor, deps, amendmentApproved: deps.amendmentApproved ?? AMENDMENT.approved,
-      call: (path, method = "GET", body, extra = {}) => deps.call({ ...actor }, path, method, body, { ...provenanceHeaders({ channel: "automation", executor: EXECUTOR, authorization: policyAuth(policy) }), ...extra }),
+      call: (path, method = "GET", body, extra = {}) => deps.call({ ...actor }, path, method, body, { ...provenanceHeaders({ channel: "automation", executor: EXECUTOR, authorization: policyAuth(policy) }), [REQUESTER_HEADER]: jobId, ...extra }),
     };
     const flow = FLOW[j.market];
     const t0 = Date.now();
@@ -631,11 +631,12 @@ function siteGapSummary(state) {
   const g = state.siteGap;
   if (!g) return null;
   if (g.waiting) {
-    const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata para conciliar o CNPJ` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s)` : null].filter(Boolean);
+    // Conciliação vencida (7 dias) não é reaberta nesta prospecção: o que chegar fica guardado para uma nova execução.
+    const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata sem leitura em 7 dias para conciliar o CNPJ (o que chegar depois fica guardado 7 dias para uma nova execução da mesma área; não reabre esta prospecção)` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s)` : null].filter(Boolean);
     return {
       parts,
       waiting: true,
-      note: "Leituras de sites aguardando o computador de pesquisa: os resultados são aplicados sozinhos quando ele as fizer. Não depende de aprovação.",
+      note: `Leituras de sites aguardando o computador de pesquisa: ${g.channels || g.people || g.roles ? "canais, pessoas e papel comercial são aplicados sozinhos quando ele as fizer" : "nenhuma será aplicada a esta prospecção"}${g.conciliate ? "; a conciliação pelo site não é reaberta" : ""}. Não depende de aprovação.`,
       action: "Deixar o computador de pesquisa ligado e conectado; nada a aprovar",
     };
   }
@@ -890,7 +891,7 @@ const NATIONAL = {
       }
       let read;
       try {
-        read = await siteRead(env, ctx.deps, { tenant: ctx.actor.tenant_id, kind: "company_site", args: { website }, subject: { type: "round", id: state.roundId } });
+        read = await siteRead(env, { ...ctx.deps, requesters: [ctx.job.id] }, { tenant: ctx.actor.tenant_id, kind: "company_site", args: { website }, subject: { type: "round", id: state.roundId } });
       } catch {
         read = { result: await readCompanySite(website, null) }; // endereço recusado: pendência com o motivo, sem leitura
       }
@@ -920,6 +921,8 @@ const NATIONAL = {
         return w;
       }
       noteSiteGap(ctx, "conciliate", waiting.length, "waiting");
+      // Os pedidos desta prospecção se encerram aqui (ela segue sem eles); a leitura que chegar fica para uma nova execução.
+      await expireRequestsStatement(env, ctx.actor.tenant_id, { requester: ctx.job.id, subjectType: "round", subjectId: state.roundId, note: "prazo de espera de 7 dias vencido: a prospecção seguiu sem esta leitura" }).run();
       ctx.log("conciliate", "pending", `${waiting.length} site(s) ainda sem leitura do computador de pesquisa depois de 7 dias: a prospecção segue; as leituras que chegarem ficam disponíveis para a próxima.`);
       return { outcome: "pending" };
     }

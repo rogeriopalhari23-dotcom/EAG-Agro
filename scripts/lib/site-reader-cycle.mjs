@@ -5,7 +5,31 @@
 import { normalizeTask } from "../../src/site-tasks.js";
 
 export const JOB_TIMEOUT_MS = 90_000;
-const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("tempo esgotado"), { code: "job_timeout" })), ms).unref?.())]);
+const SETTLE_MS = 5_000;
+// Tempo limite do trabalho: além de parar a espera, CANCELA a operação — aborta a conexão em curso (o transporte respeita
+// o sinal) e recusa qualquer leitura nova daquele trabalho. Nada fica rodando depois do prazo.
+function jobTransport(transport, signal) {
+  const t = (url, init = {}) => {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return transport(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+  };
+  t.capability = transport.capability;
+  return t;
+}
+async function runWithTimeout(task, args, transport, ms) {
+  const ac = new AbortController();
+  const timeout = Object.assign(new Error("tempo esgotado"), { code: "job_timeout" });
+  let timer;
+  const expired = new Promise((_, rej) => { timer = setTimeout(() => { ac.abort(timeout); rej(timeout); }, ms); });
+  const work = task.run(args, jobTransport(transport, ac.signal));
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+    // Termina logo (conexão abortada, leituras novas recusadas); só então o próximo trabalho. Espera limitada.
+    if (ac.signal.aborted) await Promise.race([work.catch(() => {}), new Promise((r) => setTimeout(r, SETTLE_MS).unref?.())]);
+  }
+}
 
 export async function readerCycle({ compass, transport, log = () => {}, limit = 1, version = null, jobTimeoutMs = JOB_TIMEOUT_MS }) {
   const { jobs = [], nextPollMs = null } = await compass.call("/api/site-reader/claim", { limit, version });
@@ -16,7 +40,7 @@ export async function readerCycle({ compass, transport, log = () => {}, limit = 
       // Conferência de novo no executor: só tipos conhecidos e site https público (o Compass já conferiu ao pedir).
       const { task, args } = normalizeTask(j.kind, j.args);
       if (transport?.capability !== "validated_ip") throw Object.assign(new Error("transporte sem validação de destino"), { code: "unsafe_transport" });
-      report = { outcome: "done", result: await withTimeout(task.run(args, transport), jobTimeoutMs), capability: transport.capability };
+      report = { outcome: "done", result: await runWithTimeout(task, args, transport, jobTimeoutMs), capability: transport.capability };
     } catch (e) {
       report = { outcome: "refused", note: `leitura recusada (${e?.code ?? e?.name ?? "erro"})` };
     }

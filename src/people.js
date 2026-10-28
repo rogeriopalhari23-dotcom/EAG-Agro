@@ -19,7 +19,7 @@ import { normalizeTitle } from "./person-extraction.js";
 import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
 import { officialSite } from "./company-channels.js";
 import { hostOf, withScheme, reusableCapability, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
-import { siteRead, siteCapability } from "./site-reader.js";
+import { siteRead, siteCapability, siteReadOutstanding } from "./site-reader.js";
 // Fontes lidas em site corporativo: só reaproveitadas com capacidade de transporte compatível. Fonte que não leu nada
 // (sem site, site compartilhado ou inválido, oposição) não depende do transporte.
 const SITE_SOURCES = new Set(["impressum", "company_site"]);
@@ -405,12 +405,17 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
   const ids = [...new Set((Array.isArray(i.companyIds) ? i.companyIds : []).map(String))].slice(0, 500);
   const current = siteCapability(env, deps);
   const due = [];
+  let linked = 0;
   for (const id of ids) {
     const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
     if (!c) continue;
     const pr = await s(env, "SELECT refresh_after,sources_json FROM people_research WHERE company_id=?", id).first();
     const prevSources = pr ? JSON.parse(pr.sources_json) : [];
-    if (pr && pr.refresh_after > at && !siteReadDue(prevSources, c.website, current) && !siteReadDue(prevSources, c.website, current, "impressum")) continue;
+    if (pr && pr.refresh_after > at && !siteReadDue(prevSources, c.website, current) && !siteReadDue(prevSources, c.website, current, "impressum")) {
+      // Leitura já pedida por outro fluxo e ainda em aberto: esta prospecção passa a ser também solicitante dela.
+      if (prevSources.some((x) => x.status === "waiting_reader") && (await siteReadOutstanding(env, actor.tenant_id, id, ["impressum", "people_site"], deps))) linked++;
+      continue;
+    }
     if (!(await adherence(env, actor.tenant_id, id)).ok) continue;
     due.push(c);
   }
@@ -426,7 +431,7 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
   const failed = results.filter((r) => r.error).length, skipped = results.filter((r) => r.skipped).length;
   const sitePending = results.filter((r) => (r.sources ?? []).some((x) => SITE_PENDING.has(x.status))).length;
   const siteWaiting = results.filter((r) => (r.sources ?? []).some((x) => x.status === "waiting_reader")).length;
-  return { researched: results.length - failed - skipped, failed, skipped, sitePending, siteWaiting, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
+  return { researched: results.length - failed - skipped, failed, skipped, sitePending: sitePending + linked, siteWaiting: siteWaiting + linked, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
 }
 
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.
@@ -707,9 +712,9 @@ export async function addChannel(request, env, actor, rid, companyId) {
 
 // Resultado do executor de leitura chegou (aviso legal ou site oficial): refaz a pesquisa da empresa pelo caminho de
 // sempre (aderência, oposição, descarte e exclusão conferidos agora). Empresa removida ou descartada: nada é feito.
-export async function researchAfterSiteRead(env, actor, rid, companyId) {
+export async function researchAfterSiteRead(env, actor, rid, companyId, deps = {}) {
   const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
   if (!c || c.pipeline_status === "inactive") return false;
-  await research(env, actor, rid, c, { arrived: true });
+  await research(env, actor, rid, c, { ...deps, arrived: true });
   return true;
 }

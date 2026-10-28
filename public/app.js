@@ -6268,6 +6268,22 @@ function prospectStart(fixedMarket = null) {
   return box;
 }
 
+// Situação atual das leituras de site de uma prospecção (GET /api/site-reading/status?job=): resumo simples e detalhes
+// recolhidos. Sem pedido registrado, não afirma nada sobre a aplicação.
+const READ_STATE_LABEL = { waiting: "aguardando o computador de pesquisa", running: "em leitura", received: "recebida, ainda não aplicada", applied: "aplicada", refused: "leitura impedida", cancelled: "cancelada (exclusão ou descarte)", expired: "encerrada sem aplicação (prazo vencido ou prospecção já concluída)", failed: "não aplicada (falha registrada)" };
+const READ_KIND_LABEL = { company_site: "conciliação do CNPJ", site_roles: "papel comercial", channels: "canais", people_site: "pessoas do site", impressum: "aviso legal", removed: "leitura já removida" };
+function siteReadingNow(st) {
+  if (st.mode !== "remote" || !st.counts) return null;
+  const c = st.counts, ended = c.refused + c.cancelled + c.expired + c.failed;
+  let line;
+  if (!st.total) line = "Situação atual: nenhum pedido de leitura desta prospecção está registrado (pedidos encerrados há mais de 30 dias são removidos); não há como confirmar a aplicação.";
+  else if (st.open) line = `Situação atual: ${st.open} de ${st.total} leitura(s) ainda não aplicada(s)${c.received ? ` (${c.received} já recebida(s), aplicação em andamento)` : ""}.${c.waiting + c.running && !st.online ? ` Computador de pesquisa sem conexão desde ${st.lastSeen ? fmtDate(st.lastSeen) : "sempre"}; as leituras seguem quando ele voltar.` : ""}`;
+  else if (!ended) line = `Situação atual: as ${st.total} leitura(s) de site desta prospecção foram aplicadas.`;
+  else line = `Situação atual: ${c.applied} leitura(s) aplicada(s); ${ended} encerrada(s) sem aplicação (recusada, cancelada, vencida ou com falha).`;
+  const rowsOf = (counts) => Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${READ_STATE_LABEL[k] ?? k}`).join(", ");
+  return el("div", { class: `callout ${st.open || ended ? "warn" : ""}`.trim(), "data-site-reading": st.open ? "open" : ended ? "ended" : "applied" }, text("p", line),
+    st.total ? details("Detalhes da situação atual", el("ul", { class: "plain-list compact-list" }, ...Object.entries(st.byKind).map(([k, v]) => text("li", `${READ_KIND_LABEL[k] ?? k}: ${rowsOf(v)}`)))) : null);
+}
 function jobProgress(j) {
   const done = j.steps.filter((s) => ["done", "partial", "skipped", "pending"].includes(s.state)).length;
   return el("div", { class: "job-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(j.steps.length), "aria-valuenow": String(done), "aria-label": `Etapas concluídas: ${done} de ${j.steps.length}` }, el("span", { style: `width:${Math.round((done / j.steps.length) * 100)}%` }));
@@ -6319,13 +6335,13 @@ async function showJob(id) {
   if (s?.technical) {
     const box = el("div", { class: "callout warn" }, text("p", s.technical.note), details("O que não foi lido", el("ul", { class: "plain-list compact-list" }, ...s.technical.parts.map((x) => text("li", x)))));
     node.append(box);
-    // O relatório é do momento em que a prospecção terminou: leituras que estavam com o computador de pesquisa podem já
-    // ter chegado. Situação atual (só contagens), para não mostrar espera que já acabou.
+    // O relatório acima é o retrato do momento em que a prospecção terminou e fica como está. A situação atual vem dos
+    // pedidos DESTA prospecção (não da fila inteira) e só diz "aplicadas" quando cada pedido foi aplicado.
     if (s.technical.waiting)
       safe(async () => {
-        const st = await api("/api/site-reading/status");
-        if (st.mode === "remote" && !st.pending && !st.running) box.replaceChildren(text("p", "As leituras de site que aguardavam o computador de pesquisa já foram feitas e aplicadas."));
-        else if (st.mode === "remote" && !st.online) box.append(text("small", `Computador de pesquisa sem conexão desde ${st.lastSeen ? fmtDate(st.lastSeen) : "sempre"}; as leituras seguem quando ele voltar.`));
+        const st = await api(`/api/site-reading/status?job=${encodeURIComponent(id)}`);
+        const now = siteReadingNow(st);
+        if (now) box.after(now);
       });
   }
   if (j.choice) node.append(el("div", { class: "callout choice-note" }, el("p", {}, text("strong", "Por que esta pesquisa: "), j.choice.reason), j.choice.coverageGaps ? text("p", `Limitação de cobertura: ${j.choice.coverageGaps} outro(s) mercado(s) com comércio oficial registrado com o Brasil não têm fonte de empresas coberta. Continuam listados na pesquisa automática; não é ausência de compradores.`) : null, j.choice.gaps?.length ? details(`Mercados com evidência e sem fonte de empresas (${j.choice.coverageGaps})`, el("ul", { class: "compact-list" }, ...j.choice.gaps.map((g) => el("li", {}, text("strong", g.label), text("span", ` — ${g.evidence}. Cobertura: ${g.coverage}.`))))) : null));

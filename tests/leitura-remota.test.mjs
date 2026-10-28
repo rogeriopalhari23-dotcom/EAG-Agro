@@ -86,7 +86,17 @@ async function engineWorld(t) {
     }
     return { j, waits, gaps };
   };
-  return { ...ctx, w, exec, workerSiteReqs, drive };
+  // Um passo do motor com o relógio controlado (avança até o horário marcado pela espera, se for o caso).
+  const runOnce = async (id) => {
+    const cur = (await ctx.api(`/api/prospect/jobs/${id}`)).data;
+    clock = Math.max(clock + 120_000, cur.nextRunAt ? Date.parse(cur.nextRunAt) : 0);
+    ctx.DB.raw.prepare("UPDATE round_source_calls SET called_at=strftime('%Y-%m-%dT%H:%M:%fZ', datetime(called_at,'-2 minutes'))").run();
+    await runJob(ctx.env, id, { call: internalCaller(ctx.env, "rid-remoto"), fetch: globalThis.fetch, now: () => new Date(clock).toISOString() });
+    return (await ctx.api(`/api/prospect/jobs/${id}`)).data;
+  };
+  const untilWaiting = async (id) => { let j; for (let k = 0; k < 40; k++) { j = await runOnce(id); if (j.waitingFor === "site_reader" || ["done", "failed", "needs_decision"].includes(j.status)) return j; } return j; };
+  const status = async (id) => (await ctx.api(`/api/site-reading/status?job=${id}`)).data;
+  return { ...ctx, w, exec, workerSiteReqs, drive, runOnce, untilWaiting, status, advance: (ms) => (clock += ms) };
 }
 const cafe = { market: "national", productId: "product-05", location: { region: "MG", municipality: "Guaxupé" }, radius: { value: 150, unit: "km" } };
 
@@ -282,4 +292,194 @@ test("Executor ocioso: consultas sem trabalho não gravam a cada vez; tipo fora 
   assert.deepEqual(exec.net.connections, []);
   assert.equal(ctx.DB.raw.prepare("SELECT status FROM site_read_jobs WHERE id='j1'").get().status, "refused");
   void writes;
+});
+
+// ---------- situação por prospecção, retomada e aplicação (2026-10-28, revisão da integração) ----------
+const soja = { ...cafe, productId: "product-01" }, milho = { ...cafe, productId: "product-03" };
+
+test("Duas prospecções simultâneas: a situação de cada uma vem dos pedidos dela; uma concluída e aplicada, outra aguardando", async (t) => {
+  const ctx = await engineWorld(t);
+  const a = (await ctx.api("/api/prospect/jobs", "POST", cafe)).data;
+  const { j: ja } = await ctx.drive(a.id);
+  assert.equal(ja.status, "done");
+  await ctx.exec.drain();
+  // B (soja, outros sites) começa e fica aguardando o computador de pesquisa, que está desligado.
+  const b = (await ctx.api("/api/prospect/jobs", "POST", soja)).data;
+  const jb = await ctx.untilWaiting(b.id);
+  assert.equal(jb.waitingFor, "site_reader");
+  const sa = await ctx.status(a.id), sb = await ctx.status(b.id);
+  assert.ok(sa.total > 0 && sa.open === 0 && sa.counts.applied === sa.total, JSON.stringify(sa));
+  assert.ok(sb.open > 0 && sb.counts.waiting === sb.open && sb.counts.applied === 0, JSON.stringify(sb));
+  // Fila sem pendência por outro motivo (leituras de B recusadas) não vira "aplicada" para B.
+  ctx.DB.raw.exec("UPDATE site_read_jobs SET status='refused',result_note='teste',result_expires_at='2999-01-01T00:00:00.000Z' WHERE status='pending'");
+  const sb2 = await ctx.status(b.id);
+  assert.equal(sb2.open, 0);
+  assert.equal(sb2.counts.applied, 0);
+  assert.equal(sb2.counts.refused, sb2.total);
+  const sa2 = await ctx.status(a.id);
+  assert.deepEqual([sa2.total, sa2.counts], [sa.total, sa.counts], "A não muda com B");
+});
+
+test("Computador volta depois de 7 dias: a prospecção já seguiu sem a conciliação; o resultado não a reabre nem duplica; nova execução usa o guardado", async (t) => {
+  const ctx = await engineWorld(t);
+  const a = (await ctx.api("/api/prospect/jobs", "POST", cafe)).data;
+  let j = await ctx.untilWaiting(a.id);
+  assert.equal(j.waitingFor, "site_reader");
+  ctx.advance(8 * 86400000); // relógio do motor: mais de 7 dias sem o computador
+  for (let k = 0; k < 40 && !["done", "failed"].includes(j.status); k++) j = await ctx.runOnce(a.id);
+  assert.equal(j.status, "done", JSON.stringify(j.events.slice(-3)));
+  assert.equal(j.summary.registered, 0, "sem o CNPJ do site, nenhuma candidata do mapa cadastrou");
+  assert.match(j.summary.technical.note, /não é reaberta/);
+  assert.ok(!/aplicados sozinhos/.test(j.summary.technical.note), "o relatório não promete aplicar a conciliação vencida");
+  let st = await ctx.status(a.id);
+  assert.ok(st.total === 5 && st.counts.expired === 5 && st.open === 0, JSON.stringify(st));
+  // O computador volta: lê; nada é aplicado à prospecção encerrada; relatório histórico intacto; nenhuma empresa nova.
+  const companies = ctx.DB.raw.prepare("SELECT COUNT(*) n FROM companies").get().n;
+  const summaryBefore = JSON.stringify(j.summary);
+  assert.equal(await ctx.exec.drain(), 5);
+  j = (await ctx.api(`/api/prospect/jobs/${a.id}`)).data;
+  assert.equal(JSON.stringify(j.summary), summaryBefore, "relatório histórico preservado");
+  assert.equal(j.status, "done");
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM companies").get().n, companies);
+  st = await ctx.status(a.id);
+  assert.equal(st.counts.expired, 5, "continua 'encerrada sem aplicação', nunca 'aplicada'");
+  // Nova execução da mesma área: usa as leituras guardadas (conciliação sem nova requisição), cadastra sem duplicar.
+  const before = ctx.exec.net.connections.length;
+  const b = (await ctx.api("/api/prospect/jobs", "POST", cafe)).data;
+  const r = await ctx.drive(b.id);
+  assert.equal(r.j.status, "done");
+  assert.equal(r.j.summary.registered, 3);
+  await ctx.exec.drain();
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM site_read_jobs WHERE kind='company_site'").get().n, 5, "conciliação reaproveitada: nenhum trabalho novo de site");
+  const fresh = ctx.exec.net.connections.slice(before);
+  assert.ok(fresh.length > 0 && fresh.length <= 6, `só os canais das 3 cadastradas (robots e página inicial): ${fresh.length}`);
+  const sb = await ctx.status(b.id);
+  assert.ok(sb.total > 0 && sb.counts.applied === sb.total && !sb.byKind.company_site, `conciliação entregue na hora (sem pedido em espera); canais aplicados: ${JSON.stringify(sb)}`);
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM companies").get().n, companies + 3);
+});
+
+test("Dentro do prazo, a chegada do resultado acorda a prospecção; recebida não é aplicada até a etapa rodar", async (t) => {
+  const ctx = await engineWorld(t);
+  const a = (await ctx.api("/api/prospect/jobs", "POST", cafe)).data;
+  let j = await ctx.untilWaiting(a.id);
+  for (let k = 0; k < 3; k++) j = await ctx.runOnce(a.id); // espera já em 15 min
+  const planned = Date.parse(j.nextRunAt);
+  await ctx.exec.drain();
+  j = (await ctx.api(`/api/prospect/jobs/${a.id}`)).data;
+  assert.ok(Date.parse(j.nextRunAt) < planned, `acordada: ${j.nextRunAt} < ${new Date(planned).toISOString()}`);
+  assert.equal((await ctx.status(a.id)).counts.received, 5, "recebidas e ainda não aplicadas até o motor rodar");
+  await ctx.runOnce(a.id);
+  assert.equal((await ctx.status(a.id)).counts.applied, 5);
+});
+
+test("Duas prospecções dependem da mesma leitura (soja e milho na mesma área): uma leitura por site; cada uma recebe o resultado; sem empresa duplicada", async (t) => {
+  const ctx = await engineWorld(t);
+  const a = (await ctx.api("/api/prospect/jobs", "POST", soja)).data;
+  const b = (await ctx.api("/api/prospect/jobs", "POST", milho)).data;
+  assert.equal((await ctx.untilWaiting(a.id)).waitingFor, "site_reader");
+  assert.equal((await ctx.untilWaiting(b.id)).waitingFor, "site_reader");
+  const reads = ctx.DB.raw.prepare("SELECT COUNT(*) n FROM site_read_jobs WHERE kind='company_site'").get().n;
+  const shared = ctx.DB.raw.prepare("SELECT COUNT(*) n FROM (SELECT read_id FROM site_read_requests WHERE subject_type='round' GROUP BY read_id HAVING COUNT(DISTINCT requester)=2)").get().n;
+  assert.equal(shared, 5, "os 5 sites de fábrica de ração: um trabalho cada, com as duas prospecções como solicitantes");
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM site_read_requests WHERE subject_type='round'").get().n, reads + shared, "um pedido por prospecção e site");
+  assert.equal(await ctx.exec.drain(), reads);
+  const ra = await ctx.drive(a.id), rb = await ctx.drive(b.id);
+  assert.equal(ra.j.status, "done");
+  assert.equal(rb.j.status, "done");
+  assert.ok(ra.j.summary.registered >= 3 && rb.j.summary.registered >= 3, `${ra.j.summary.registered} e ${rb.j.summary.registered}`);
+  await ctx.exec.drain();
+  const companies = ctx.DB.raw.prepare("SELECT COUNT(*) n FROM companies").get().n;
+  assert.equal(companies, ctx.DB.raw.prepare("SELECT COUNT(DISTINCT registration_id) n FROM companies").get().n, "uma empresa por CNPJ");
+  assert.ok(companies < ra.j.summary.registered + rb.j.summary.registered, "mesma empresa para outra commodity: relação acrescentada, sem duplicar");
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM site_read_jobs WHERE kind='channels'").get().n, companies, "canais lidos uma vez por empresa");
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='company.channels_researched'").get().n, companies, "canais aplicados uma vez por empresa");
+  for (const id of [a.id, b.id]) {
+    const st = await ctx.status(id);
+    assert.ok(st.open === 0 && st.counts.applied === st.total && st.byKind.company_site.applied >= 5, JSON.stringify(st));
+  }
+});
+
+test("Resultado guardado e falha na aplicação: nova tentativa limitada e rastreável; recuperada sem duplicar; esgotada fica 'não aplicada'", async (t) => {
+  const req = (ctx) => ctx.DB.raw.prepare("SELECT status,apply_attempts,next_apply_at,note FROM site_read_requests").get();
+  {
+    const ctx = await companyWorld(t, CHANNELS);
+    await ctx.api(`/api/companies/${ctx.id}/channels/research`, "POST", {});
+    ctx.DB.raw.exec("CREATE TRIGGER falha_aplicacao BEFORE INSERT ON channel_research BEGIN SELECT RAISE(ABORT,'falha simulada'); END;");
+    assert.equal(await ctx.exec.drain(), 1);
+    assert.equal(ctx.DB.raw.prepare("SELECT status FROM site_read_jobs").get().status, "done", "recebido e guardado");
+    assert.equal(req(ctx).status, "failed");
+    assert.ok(req(ctx).next_apply_at, "nova tentativa programada");
+    assert.equal(ctx.count("SELECT COUNT(*) n FROM company_channels WHERE company_id=?"), 0, "recebido não é aplicado");
+    // Falha corrigida; na próxima consulta do executor depois do horário, aplica uma vez.
+    ctx.DB.raw.exec("DROP TRIGGER falha_aplicacao; UPDATE site_read_requests SET next_apply_at='2000-01-01T00:00:00.000Z'");
+    await ctx.exec.compass.call("/api/site-reader/claim", { limit: 1 });
+    assert.equal(req(ctx).status, "applied");
+    const ch = ctx.count("SELECT COUNT(*) n FROM company_channels WHERE company_id=?");
+    assert.ok(ch >= 2);
+    await ctx.exec.compass.call("/api/site-reader/claim", { limit: 1 });
+    assert.equal(ctx.count("SELECT COUNT(*) n FROM company_channels WHERE company_id=?"), ch, "sem reaplicar");
+    assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='site_reader.apply_failed'").get().n, 1);
+    assert.equal(ctx.count("SELECT COUNT(*) n FROM audit_log WHERE action='company.channels_researched' AND entity_id=?"), 1);
+  }
+  {
+    const ctx = await companyWorld(t, CHANNELS);
+    await ctx.api(`/api/companies/${ctx.id}/channels/research`, "POST", {});
+    ctx.DB.raw.exec("CREATE TRIGGER falha_aplicacao BEFORE INSERT ON channel_research BEGIN SELECT RAISE(ABORT,'falha simulada'); END;");
+    await ctx.exec.drain();
+    for (let k = 0; k < 8; k++) {
+      ctx.DB.raw.exec("UPDATE site_read_requests SET next_apply_at='2000-01-01T00:00:00.000Z' WHERE next_apply_at IS NOT NULL");
+      await ctx.exec.compass.call("/api/site-reader/claim", { limit: 1 });
+    }
+    const r = req(ctx);
+    assert.deepEqual([r.status, r.apply_attempts, r.next_apply_at], ["failed", 4, null], JSON.stringify(r));
+    assert.match(r.note, /não aplicada depois de 4 tentativas/);
+    assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='site_reader.apply_failed'").get().n, 4, "limitado: 1 na chegada + 3 novas tentativas");
+  }
+  // Interrupção entre guardar e aplicar (nenhuma tentativa registrada): recuperada na consulta seguinte.
+  {
+    const ctx = await companyWorld(t, CHANNELS);
+    await ctx.api(`/api/companies/${ctx.id}/channels/research`, "POST", {});
+    await ctx.exec.drain();
+    ctx.DB.raw.exec("DELETE FROM company_channels; DELETE FROM channel_research; UPDATE site_read_requests SET status='waiting'; UPDATE site_read_jobs SET updated_at='2000-01-01T00:00:00.000Z'");
+    await ctx.exec.compass.call("/api/site-reader/claim", { limit: 1 });
+    assert.equal(req(ctx).status, "applied");
+    assert.ok(ctx.count("SELECT COUNT(*) n FROM company_channels WHERE company_id=?") >= 2);
+  }
+});
+
+test("Resultado atrasado com reserva vencida é recusado; descarte posterior marca o pedido como cancelado (rastro, sem conteúdo)", async (t) => {
+  const ctx = await companyWorld(t, { "firma.example/impressum": IMPRESSUM });
+  await ctx.api(`/api/companies/${ctx.id}/people/research`, "POST", {});
+  const job = (await ctx.exec.compass.call("/api/site-reader/claim", { limit: 1 })).jobs[0];
+  ctx.DB.raw.exec("UPDATE site_read_jobs SET lease_until='2000-01-01T00:00:00.000Z'");
+  await assert.rejects(ctx.exec.compass.call("/api/site-reader/result", { id: job.id, leaseToken: job.leaseToken, outcome: "done", capability: "validated_ip", result: { status: "ok", people: [{ name: "Max Beispiel", title: "Geschäftsführer" }], objections: [], requests: 2, url: "https://firma.example/impressum" } }), (e) => e.status === 409 && e.code === "lease_expired");
+  assert.equal(ctx.count("SELECT COUNT(*) n FROM person_candidates WHERE company_id=?"), 0);
+  assert.equal(ctx.DB.raw.prepare("SELECT status FROM site_read_jobs").get().status, "leased", "nada guardado; volta à fila na próxima consulta");
+  assert.equal((await ctx.api(`/api/companies/${ctx.id}/discard`, "POST", { reason: "Descarte de teste (fictício)" })).status, 200);
+  assert.deepEqual(ctx.DB.raw.prepare("SELECT status FROM site_read_requests").all().map((r) => r.status), ["cancelled"]);
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM site_read_jobs").get().n, 0);
+});
+
+test("Tempo limite do trabalho cancela a leitura: conexão abortada, nenhuma página nova, nada acumulado, recusa informada", async (t) => {
+  const ctx = await companyWorld(t, CHANNELS);
+  await ctx.api(`/api/companies/${ctx.id}/channels/research`, "POST", {});
+  let open = 0, calls = 0, aborted = 0, timedOut = false, after = 0;
+  const hanging = (url, init = {}) => {
+    calls++;
+    if (timedOut) after++;
+    open++;
+    return new Promise((_, rej) => init.signal.addEventListener("abort", () => { open--; aborted++; rej(init.signal.reason); }, { once: true }));
+  };
+  hanging.capability = "validated_ip";
+  const reports = [];
+  const compass = { async call(path, body) { if (path.endsWith("/result")) { timedOut = true; reports.push(body); } return ctx.exec.client.call(path, body); } };
+  const r = await readerCycle({ compass, transport: hanging, jobTimeoutMs: 50 });
+  assert.deepEqual([r.jobs, r.refused, r.done], [1, 1, 0]);
+  assert.match(reports[0].note, /job_timeout/);
+  assert.equal(open, 0, "nenhuma conexão aberta depois do prazo");
+  assert.ok(calls >= 1 && aborted === calls, `todas as conexões abortadas (${aborted}/${calls})`);
+  await new Promise((res) => setTimeout(res, 100));
+  assert.equal(after, 0, "nenhuma leitura nova do trabalho depois do prazo");
+  assert.equal(ctx.DB.raw.prepare("SELECT status FROM site_read_jobs").get().status, "refused");
+  assert.equal(ctx.count("SELECT COUNT(*) n FROM company_channels WHERE company_id=?"), 0);
 });

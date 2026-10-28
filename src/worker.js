@@ -24,7 +24,7 @@ import * as emailValidation from "./email-validation.js";
 import * as fichas from "./fichas.js";
 import { handleUnsubscribe } from "./unsubscribe.js";
 import { handleBridge } from "./bridge.js";
-import { handleSiteReader, purgeSiteReads, siteReaderStatus } from "./site-reader.js";
+import { handleSiteReader, purgeSiteReads, siteReaderStatus, requesterDeps } from "./site-reader.js";
 import * as sanctions from "./sanctions.js";
 import * as changes from "./changes.js";
 import * as erasure from "./erasure.js";
@@ -236,7 +236,7 @@ async function route(request, env, rid, internalActor = null) {
   if (path === "/api/prospect/connectors" && method === "GET") return response(await prospect.connectors(request, env, actor));
   if (path === "/api/sources/applicable" && method === "POST") return response(await prospect.applicableRoute(request, env, actor));
   // Situação das leituras de site pelo computador de pesquisa (só contagens e a última conexão; sem conteúdo).
-  if (path === "/api/site-reading/status" && method === "GET") return response(await siteReaderStatus(env, actor.tenant_id));
+  if (path === "/api/site-reading/status" && method === "GET") return response(await siteReaderStatus(env, actor.tenant_id, { job: u.searchParams.get("job") }));
   if (path === "/api/prospect/jobs" && method === "GET") return response(await prospect.listJobs(env, actor));
   if (path === "/api/prospect/jobs" && method === "POST") return response(await prospect.createJob(request, env, actor, rid), 201);
   const pjb = path.match(/^\/api\/prospect\/jobs\/([0-9a-f-]{36})(?:\/(pause|resume|cancel|skip-browser|browser-osm|run|act))?$/);
@@ -374,7 +374,7 @@ async function route(request, env, rid, internalActor = null) {
   if (fsd && fsd[2] === "discovery/dismiss" && method === "POST") return response(await discovery.dismiss(request, env, actor, rid, fsd[1]));
   if (fsd && fsd[2] === "discovery/validate" && method === "POST") return response(await discovery.validateCandidates(request, env, actor, rid, fsd[1]));
   if (fsd && fsd[2] === "discovery/contacts" && method === "POST") return response(await discovery.researchCandidateContacts(request, env, actor, rid, fsd[1]));
-  if (fsd && fsd[2] === "discovery/roles" && method === "POST") return response(await discovery.readCandidateRoles(request, env, actor, rid, fsd[1]));
+  if (fsd && fsd[2] === "discovery/roles" && method === "POST") return response(await discovery.readCandidateRoles(request, env, actor, rid, fsd[1], requesterDeps(request)));
   // Pessoas de compras (dois radares): pesquisa em fontes permitidas, aceite, descarte e registro manual.
   const ppl = path.match(/^\/api\/companies\/([^/]+)\/people(?:\/(research)|\/([^/]+)\/(accept|dismiss))?$/);
   if (ppl && !ppl[2] && !ppl[3] && method === "GET") return response(await people.listPeople(env, actor, ppl[1], { productId: new URL(request.url).searchParams.get("productId") || null }));
@@ -419,10 +419,10 @@ async function route(request, env, rid, internalActor = null) {
   if (cob && method === "GET") return response(await (async () => { const c = await storeCompany(env, actor, cob[1]); return { companyId: c.id, ...(await objectionsView(env, actor.tenant_id, c.id)) }; })());
   const chr = path.match(/^\/api\/companies\/([^/]+)\/channels\/research$/);
   if (chr && method === "POST") return response(await companyChannels.researchCompany(request, env, actor, rid, chr[1]));
-  if (path === "/api/channels/research-batch" && method === "POST") return response(await companyChannels.researchBatch(request, env, actor, rid));
-  if (path === "/api/people/research-batch" && method === "POST") return response(await people.researchCompaniesBatch(request, env, actor, rid));
+  if (path === "/api/channels/research-batch" && method === "POST") return response(await companyChannels.researchBatch(request, env, actor, rid, requesterDeps(request)));
+  if (path === "/api/people/research-batch" && method === "POST") return response(await people.researchCompaniesBatch(request, env, actor, rid, requesterDeps(request)));
   const fsp = path.match(/^\/api\/foreign-searches\/([^/]+)\/people\/research$/);
-  if (fsp && method === "POST") return response(await people.researchSearchBatch(request, env, actor, rid, fsp[1]));
+  if (fsp && method === "POST") return response(await people.researchSearchBatch(request, env, actor, rid, fsp[1], requesterDeps(request)));
   const cgl = path.match(/^\/api\/companies\/([^/]+)\/gleif$/);
   if (cgl && method === "GET") return response(await discovery.companyGleif(env, actor, cgl[1]));
   // Triagem da empresa nesta busca (empresa/produto): prioridade, descarte com motivo e pontos a verificar.

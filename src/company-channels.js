@@ -151,7 +151,7 @@ export async function researchBatch(request, env, actor, rid, deps = {}) {
     const prev = await s(env, "SELECT origin,refresh_after FROM channel_research WHERE tenant_id=? AND company_id=?", actor.tenant_id, id).first();
     if (prev && prev.refresh_after > at && (prev.origin ?? null) === (officialSite(c.website) ?? null)) continue;
     if (dataUseBlocked(await objectionsFor(env, actor.tenant_id, id)).company) continue;
-    if (await siteReadOutstanding(env, actor.tenant_id, id, "channels")) { waiting++; continue; }
+    if (await siteReadOutstanding(env, actor.tenant_id, id, "channels", deps)) { waiting++; continue; }
     todo.push(c);
   }
   const results = [];
@@ -204,9 +204,9 @@ export async function getChannels(env, actor, companyId) {
 
 // Resultado do executor de leitura chegou: a pesquisa de canais da empresa roda de novo e aplica o resultado, com a
 // oposição e o descarte conferidos agora. Empresa removida ou descartada: nada é feito.
-export async function researchChannelsAfterSiteRead(env, actor, rid, companyId) {
+export async function researchChannelsAfterSiteRead(env, actor, rid, companyId, deps = {}) {
   const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
   if (!c || c.pipeline_status === "inactive") return false;
-  await researchChannels(env, actor, rid, c, {});
+  await researchChannels(env, actor, rid, c, deps);
   return true;
 }

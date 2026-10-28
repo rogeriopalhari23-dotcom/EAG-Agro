@@ -524,10 +524,10 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
   return contactsBatch(env, actor, rid, x, limit, deps);
 }
 // Resultado do executor de leitura chegou: o lote da busca roda de novo e aplica o que já estiver pronto.
-export async function contactsAfterSiteRead(env, actor, rid, searchId) {
+export async function contactsAfterSiteRead(env, actor, rid, searchId, deps = {}) {
   const x = await s(env, "SELECT * FROM foreign_searches WHERE tenant_id=? AND id=? AND status='open'", actor.tenant_id, searchId).first();
   if (!x) return false;
-  await contactsBatch(env, actor, rid, x, 25, {});
+  await contactsBatch(env, actor, rid, x, 25, deps);
   return true;
 }
 async function contactsBatch(env, actor, rid, x, limit, deps) {
@@ -579,10 +579,10 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
   return rolesBatch(env, actor, rid, x, limit, deps);
 }
 // Resultado do executor chegou: o lote de papel comercial da busca aplica o que já estiver pronto.
-export async function readRolesAfterSiteRead(env, actor, rid, searchId) {
+export async function readRolesAfterSiteRead(env, actor, rid, searchId, deps = {}) {
   const x = await s(env, "SELECT * FROM foreign_searches WHERE tenant_id=? AND id=? AND status='open'", actor.tenant_id, searchId).first();
   if (!x) return false;
-  await rolesBatch(env, actor, rid, x, 25, {});
+  await rolesBatch(env, actor, rid, x, 25, deps);
   return true;
 }
 async function rolesBatch(env, actor, rid, x, limit, deps) {
