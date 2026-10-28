@@ -4291,3 +4291,25 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - suíte completa com a ponte 680 + 2 + 37, 0 falhas;
   - `ui-oposicao`, `ui-responsaveis`, `ui-canais` e `ui-smoke` no Edge.
 - Nenhuma publicação, produção, consulta paga, Brave, exploração contínua, liberação ou contato.
+
+## 2026-10-27 — Revisão de alcance da oposição declarada
+
+- **Corrigido:**
+  - frase de terceiro ou de sujeito indeterminado vira dúvida registrada, sem bloquear a empresa;
+  - "pessoas citadas no site" só abrange as pessoas identificadas nas páginas lidas; as demais ficam "alcance a confirmar", sem bloqueio;
+  - o cadastro de canal (operação interna) não é bloqueado por oposição só a contato;
+  - com a restrição de uso já conhecida, nenhuma leitura nova de pessoas ou canais é feita, e os leitores param ao encontrar a restrição;
+  - condições são lidas pelo parágrafo, com "alcance a confirmar";
+  - a reclassificação não reescreve a restrição gravada.
+  - Migração 0055 só local.
+- **Caso real (páginas guardadas, sem rede):**
+  - bloqueio empresarial mantido pela oposição da própria empresa;
+  - contato pelos dados do aviso legal bloqueado, com as 2 condições;
+  - cláusula de pessoas com 0 pessoas identificadas;
+  - condições da frase 1 sobre a frase 2: a confirmar;
+  - página de equipe não lida.
+- **Testes:**
+  - `tests/oposicao-declarada.test.mjs` (3, pelas rotas reais);
+  - suíte completa com a ponte 680 + 2 + 37, 0 falhas;
+  - `ui-oposicao` no Edge.
+- Nenhuma publicação, produção, consulta paga, Brave, exploração contínua, liberação ou contato.

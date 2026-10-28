@@ -147,7 +147,8 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
   - não há liberação;
   - consentimento ou relação comercial nunca são presumidos;
   - cláusula ausente numa leitura posterior só vai para revisão.
-- **Migração 0054:** aplicar antes da publicação, quando houver decisão de publicar.
+- **Migrações 0054 e 0055:** aplicar antes da publicação, quando houver decisão de publicar.
+- **Alcance:** frase de terceiro é dúvida sem bloqueio; "pessoas citadas" vale só para as identificadas nas páginas lidas; oposição só a contato não bloqueia registro interno.
 
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
