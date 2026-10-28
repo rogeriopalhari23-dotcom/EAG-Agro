@@ -4229,3 +4229,25 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - Alemanha sem perda em relação ao aviso legal.
   - Três defeitos achados na 1ª leitura foram corrigidos com teste. Detalhe anônimo em `revisao-2026-10-22/CANAIS-PUBLICADOS-20261027.md`.
 - Nenhuma consulta paga, Brave, diário real, publicação, produção, exploração contínua ou contato.
+
+## 2026-10-27 — Responsáveis por compras (evidência por pessoa e por dimensão)
+
+- **Automático:**
+  - site oficial em qualquer país (pessoa só com cargo publicado ao lado), mais o aviso legal (DE/AT/CH/LI) e o quadro societário (BR), em lotes no fluxo e com prazo;
+  - evidência separada por identidade, vínculo, cargo e função, commodity e contato, com fonte, data e estado (migração 0053);
+  - cargos e resumos em português;
+  - homônimo não fundido;
+  - fundamento de uma commodity não copiado para outra.
+  - LinkedIn e busca web só como pesquisa assistida, separada na tela e no registro.
+- **Testes simulados:**
+  - `tests/responsaveis-compras.test.mjs` (3);
+  - asserções em `tests/prospeccao.test.mjs` e `tests/people.test.mjs`;
+  - suíte completa com a ponte 674 + 2 + 37, 0 falhas;
+  - `ui-responsaveis`, `ui-canais`, `ui-papel-comercial` e `ui-smoke` no Edge, em 1440 e 390 px.
+- **Real (5 empresas, critério fixado antes; 9 requisições só às empresas da amostra):**
+  - pessoa identificada em 2, vínculo sustentado em 2, função de compras pelo cargo em 1, commodity declarada em 1, contato pessoal publicado em 0;
+  - Itália e Espanha sem pessoa com cargo no site;
+  - a pequena alemã só com o representante legal;
+  - 4 empresas dependem de pesquisa assistida.
+  - Três ajustes da regra vieram da 1ª leitura. Detalhe anônimo em `revisao-2026-10-22/RESPONSAVEIS-COMPRAS-20261027.md`.
+- Nenhuma consulta paga, Brave, LinkedIn automatizado, diário real, publicação, produção, exploração contínua ou contato.

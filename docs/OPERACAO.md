@@ -127,6 +127,17 @@ CF_ACCESS_TOKEN=... node scripts/carregar-lista-mapa.mjs --pdf <lista.pdf> --dat
 - **Limites:** canal publicado não é validado para envio nem identifica o decisor. Canais registrados não são substituídos, e o site compartilhado entre empresas cadastradas fica para revisão.
 - **Migração 0052:** aplicar antes da publicação, quando houver decisão de publicar.
 
+## Responsáveis por compras (desde 2026-10-27)
+
+- **O que é pesquisado:** o motor pesquisa, em lotes e com prazo de 180 dias, pessoas com cargo publicado no site oficial, no aviso legal (DE/AT/CH/LI) e no quadro societário (BR).
+- **Como fica registrado:** cada pessoa tem evidência separada por identidade, vínculo, cargo e função, commodity e contato (`person_evidence`, migração 0053).
+- **Rotas:**
+  - `GET /api/companies/:id/people?productId=` (leitura por commodity);
+  - `POST /api/people/research-batch`.
+- **LinkedIn e busca web:** só pesquisa assistida, aberta pela pessoa.
+- **Limites:** pessoa encontrada é "a validar". Autoridade comercial só com verificação registrada.
+- **Migração 0053:** aplicar antes da publicação, quando houver decisão de publicar.
+
 ## Publicação em `eag-compass-production.rogeriopalhari23.workers.dev` (decisões de 2026-09-24)
 
 Endereço workers.dev atrás do Access; fila nova com DLQ. Ordem (cada passo com autorização de Rogério; nada disso foi criado ainda):
