@@ -10,12 +10,12 @@ import { proposalFor, MAP_VERSION } from "./discovery-map.js";
 import { osmCandidates, parseOverpass, overpassQuery, frCandidates, noCandidates, clLenaaCandidates, gleifLookup, eoriCheck, sourcesFor, OSM_ATTRIBUTION } from "./adapters/discovery.js";
 
 import { kvSearch, kvProfile, classifyCoffeeProfile, isGermanPlace, REFRESH_DAYS } from "./adapters/kaffeeverband.js";
-import { impressumWithCache, cachedImpressum, siteOrigin, emailScope, titleLabel } from "./people.js";
+import { impressumWithCache, cachedImpressum, usableImpressum, siteOrigin, emailScope, titleLabel } from "./people.js";
 import { decryptPii } from "./crypto.js";
 import { consolidateRoles, mergeSignals, profileClassFor, activitySignal, rolesSummary } from "./commercial-roles.js";
 import { roleStatements, syncAutomatedProfile } from "./company-roles.js";
 import { roleSignalsFromText } from "./role-signals.js";
-import { readSite } from "./site-verification.js";
+import { readSite, siteTransport } from "./site-verification.js";
 
 const SYSTEM_ID = "system-discovery";
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
@@ -94,6 +94,11 @@ export async function getDiscovery(env, actor, id) {
       continue;
     }
     const hit = JSON.parse(await decryptPii(row.result_json, env));
+    // Leitura anterior ao leitor seguro ou de outro host: não é mostrada como evidência da candidata (revalidar).
+    if (!usableImpressum(hit, siteOrigin(c.website))) {
+      c.contactEvidence = null;
+      continue;
+    }
     c.contactEvidence = {
       status: hit.status, url: hit.url, checkedAt: row.checked_at, stale: row.refresh_after <= at, source: "aviso legal do site da empresa",
       people: (hit.people ?? []).map((p) => ({ name: p.name, title: titleLabel(p.title), kind: "representante legal — contato a validar" })),
@@ -516,7 +521,7 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
   if (!["DE", "AT", "CH", "LI"].includes(country.iso2)) fail(422, "impressum_not_applicable", "Aviso legal padronizado só existe em DE, AT, CH e LI.");
   const i = await bodyJson(request);
   const limit = Math.min(Math.max(Number(i.limit) || 25, 1), 25);
-  const f = deps.fetch ?? fetch;
+  const f = siteTransport(env, deps);
   const at = deps.now?.() ?? now();
   const rows = (await s(env, "SELECT id,name,website FROM discovery_candidates WHERE search_id=? AND status='new' AND website IS NOT NULL ORDER BY name", x.id).all()).results;
   let checked = 0, reused = 0, requests = 0, withPeople = 0;

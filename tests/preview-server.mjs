@@ -196,6 +196,8 @@ if (!REAL) {
   ctx.env.BRAVE_STORAGE_RIGHTS = "confirmed";
   ctx.env.BRAVE_STORAGE_REFERENCE = "Demonstração fictícia isolada, sem autorização real";
   ctx.env.BRAVE_SEARCH_API_KEY = "simulada-previa";
+  // Leitores de site na demonstração: toda a rede é simulada (sites .invalid e mundo fictício); nada sai da máquina.
+  ctx.env.WEB_SITE_FETCH = (u, init) => globalThis.fetch(u, init);
   const prev = globalThis.fetch;
   globalThis.fetch = (u, init) => {
     const url = String(u);

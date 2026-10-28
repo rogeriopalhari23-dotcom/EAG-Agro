@@ -1,20 +1,24 @@
 // Fontes gratuitas e permitidas de pessoas ligadas a compras (2026-09-28):
 // - Impressum (DE/AT/CH): aviso legal obrigatório no site da própria empresa (TMG/DDG §5) — Geschäftsführer, Inhaber,
 //   "vertreten durch"; telefone e e-mail publicados. Respeita robots.txt; no máximo 5 requisições por empresa.
+//   Leitura pelo leitor seguro (src/site-verification.js, fetchPage): só https público; cada link e cada redirecionamento
+//   conferido antes da requisição e mantido no mesmo host; aviso legal em outro domínio não é lido nem atribuído.
 // - QSA da Receita Federal via BrasilAPI (Brasil, por CNPJ): sócios e administradores com a qualificação; matriz/filial,
 //   município, telefone e e-mail do cadastro (o e-mail do cadastro costuma ser do contador — marcado como "registry").
 // Nada vem do LinkedIn: automação e extração são proibidas pelo User Agreement §8.2 (linkedin.com/help, a1341387).
 // Nenhum e-mail é deduzido de padrão de domínio: só o que está publicado na fonte, com a URL.
 import { AdapterError } from "./errors.js";
 import { detectObjections } from "../contact-objection.js";
-import { htmlText } from "../site-verification.js";
+import { htmlText, fetchPage, hostOf, withScheme, NO_SITE_TRANSPORT } from "../site-verification.js";
+import { publicSiteUrl } from "../public-site-url.js";
 // Oposição declarada na mesma página (src/contact-objection.js), com o idioma da página.
 const objectionsOf = (html, url) => detectObjections(htmlText(html), { url, html, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(html ?? "")?.[1] ?? "de").toLowerCase() });
 
 const UA = "EAG-Compass/0.3 (+uso interno EAG Agro)";
 const TIMEOUT = 15000;
 
-async function get(url, fetchImpl, accept = "text/html") {
+// API oficial (BrasilAPI, endereço fixo do conector): leitura simples, fora do leitor de sites corporativos.
+async function apiGet(url, fetchImpl, accept = "application/json") {
   let r;
   try {
     r = await fetchImpl(url, { headers: { "User-Agent": UA, Accept: accept }, redirect: "follow", signal: AbortSignal.timeout(TIMEOUT) });
@@ -22,6 +26,12 @@ async function get(url, fetchImpl, accept = "text/html") {
     return { status: 0, url, text: "" };
   }
   return { status: r.status, url: r.url || url, text: r.ok ? await r.text() : "" };
+}
+// Página pelo leitor seguro. Redirecionamento para outro host ou endereço recusado volta com error "unsafe_site_url",
+// sem requisição ao destino; nenhuma nova tentativa com o fetch comum.
+async function get(url, fetchImpl) {
+  const r = await fetchPage(url, fetchImpl);
+  return { status: r.status, url: r.url, html: r.html ?? "", unsafe: r.error === "unsafe_site_url" };
 }
 
 // robots.txt: bloqueia se algum Disallow do grupo "*" (ou do nosso agente) cobre o caminho.
@@ -100,35 +110,48 @@ export function parseImpressum(html) {
 }
 
 // Localiza o Impressum no site da própria empresa (caminho padrão ou link da página inicial).
-export async function impressumPeople(website, fetchImpl = fetch) {
-  let origin;
+// fetchImpl: transporte escolhido por siteTransport (src/site-verification.js); null = ambiente sem transporte seguro.
+export async function impressumPeople(website, fetchImpl) {
+  let home;
   try {
-    origin = new URL(website).origin;
+    home = publicSiteUrl(withScheme(website));
   } catch {
-    throw new AdapterError("invalid_request", "Site da empresa inválido.");
+    return { status: "invalid_site", requests: 0, url: null, people: [], note: "site recusado: só https público, sem credenciais, IP, porta ou endereço local" };
   }
+  const origin = home.origin;
+  if (!fetchImpl) return { status: "unavailable_here", requests: 0, url: origin, people: [], note: NO_SITE_TRANSPORT };
+  const otherDomain = (requests, host) => ({ status: "other_domain", requests, url: origin, people: [], note: `aviso legal em outro domínio (${host ?? "destino recusado"}): não lido nem atribuído a esta empresa` });
   let requests = 1;
-  const robots = await get(`${origin}/robots.txt`, fetchImpl, "text/plain");
+  const robots = await get(`${origin}/robots.txt`, fetchImpl);
   for (const path of ["/impressum", "/impressum/", "/de/impressum"]) {
-    if (!robotsAllows(robots.text, path)) return { status: "blocked_by_robots", requests, url: origin + path, people: [] };
+    if (!robotsAllows(robots.html, path)) return { status: "blocked_by_robots", requests, url: origin + path, people: [] };
     requests++;
     const r = await get(origin + path, fetchImpl);
-    if (r.status === 200 && /impressum/i.test(r.text)) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text), objections: objectionsOf(r.text, r.url) };
+    if (r.status === 200 && /impressum/i.test(r.html)) return { status: "ok", requests, url: r.url, ...parseImpressum(r.html), objections: objectionsOf(r.html, r.url) };
     if (requests >= 3) break;
   }
   requests++;
-  const home = await get(origin + "/", fetchImpl);
+  const page = await get(origin + "/", fetchImpl);
+  if (page.unsafe) return otherDomain(requests, null);
   // Página inicial recusada (403/429/5xx) ou sem conexão: "inacessível", não "sem aviso legal" (visto em 2026-09-30:
   // sites que respondem a uma rede e recusam a da Cloudflare).
-  if (home.status !== 200) return { status: home.status === 404 || home.status === 410 ? "not_found" : "unreachable", httpStatus: home.status, requests, url: origin, people: [] };
-  const href = /href="([^"]*(?:impressum|imprint|legal-notice)[^"]*)"/i.exec(home.text)?.[1];
+  if (page.status !== 200) return { status: page.status === 404 || page.status === 410 ? "not_found" : "unreachable", httpStatus: page.status, requests, url: origin, people: [] };
+  const href = /href="([^"]*(?:impressum|imprint|legal-notice)[^"]*)"/i.exec(page.html)?.[1];
   if (!href) return { status: "not_found", requests, url: origin, people: [] };
-  const target = new URL(href, origin + "/").toString();
-  if (!robotsAllows(robots.text, new URL(target).pathname)) return { status: "blocked_by_robots", requests, url: target, people: [] };
+  let target;
+  try {
+    target = new URL(href, origin + "/");
+  } catch {
+    return { status: "not_found", requests, url: origin, people: [] };
+  }
+  // Link para outro host (grupo, agência, domínio-pai ou subdomínio): outra entidade possível; não é requisitado.
+  if (hostOf(target.href) !== hostOf(origin)) return otherDomain(requests, hostOf(target.href));
+  if (!robotsAllows(robots.html, target.pathname)) return { status: "blocked_by_robots", requests, url: target.href, people: [] };
   requests++;
-  const r = await get(target, fetchImpl);
-  if (r.status === 200) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text), objections: objectionsOf(r.text, r.url) };
-  return { status: r.status === 404 || r.status === 410 ? "not_found" : "unreachable", httpStatus: r.status, requests, url: target, people: [] };
+  const r = await get(target.href, fetchImpl);
+  if (r.unsafe) return otherDomain(requests, null);
+  if (r.status === 200) return { status: "ok", requests, url: r.url, ...parseImpressum(r.html), objections: objectionsOf(r.html, r.url) };
+  return { status: r.status === 404 || r.status === 410 ? "not_found" : "unreachable", httpStatus: r.status, requests, url: target.href, people: [] };
 }
 
 // QSA e dados da unidade pelo CNPJ (BrasilAPI, gratuita, dados abertos da Receita).
@@ -137,7 +160,7 @@ export async function brasilApiCnpj(cnpj, fetchImpl = fetch) {
   const digits = String(cnpj).replace(/\D/g, "");
   if (digits.length !== 14) throw new AdapterError("invalid_request", "CNPJ inválido.");
   const url = `https://brasilapi.com.br/api/cnpj/v1/${digits}`;
-  const r = await get(url, fetchImpl, "application/json");
+  const r = await apiGet(url, fetchImpl);
   if (r.status === 404) return { status: "not_found", url, people: [] };
   if (r.status !== 200) throw new AdapterError(r.status === 429 || r.status >= 500 || r.status === 0 ? "temporary" : "invalid_request", `BrasilAPI: resposta ${r.status || "sem conexão"}.`);
   const d = JSON.parse(r.text);

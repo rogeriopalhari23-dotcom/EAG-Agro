@@ -3,9 +3,11 @@
 //   - CNPJ com dígitos verificadores válidos (a confirmação de nome e município fica com a consulta à Receita);
 //   - e-mail genérico do próprio domínio (contato@, vendas@, compras@…), nunca e-mail com nome de pessoa.
 // Nada é inventado: página fora do ar, sem CNPJ ou sem e-mail vira pendência com o motivo.
-const UA = "eag-compass-prospeccao/1.0 (uso pessoal, baixo volume; respeita robots.txt)";
+// Leitura pelo leitor seguro de sites (src/site-verification.js): só https público; redirecionamento para outro domínio
+// vira pendência, sem CNPJ nem canal atribuído.
+import { fetchPage, withScheme, NO_SITE_TRANSPORT } from "../site-verification.js";
+import { publicSiteUrl } from "../public-site-url.js";
 const MAX_BYTES = 400_000;
-const TIMEOUT_MS = 10_000;
 const CONTACT_PATHS = ["/contato", "/contact", "/fale-conosco", "/contatos"];
 const GENERIC = /^(contato|contatos|contact|comercial|vendas|sales|compras|purchasing|suprimentos|atendimento|sac|faleconosco|fale|info|informacoes|adm|administrativo|financeiro|geral|office|hello|ola)$/i;
 
@@ -40,13 +42,14 @@ export function extractGenericEmails(html, host) {
   return [...out];
 }
 
+// Página pelo leitor seguro (src/site-verification.js, fetchPage): https público, redirecionamento só no mesmo host,
+// conferido antes de cada requisição; limite de tamanho durante a leitura; tempo limite. Sem fetch comum de reserva.
 async function get(fetchImpl, url) {
-  const res = await fetchImpl(url, { headers: { "user-agent": UA, accept: "text/html,text/plain" }, redirect: "follow", signal: AbortSignal.timeout?.(TIMEOUT_MS) });
-  if (!res.ok) return { status: res.status, text: null };
-  const type = res.headers.get("content-type") ?? "";
-  if (!/text\/html|text\/plain/i.test(type)) return { status: res.status, text: null, skipped: "tipo" };
-  const text = (await res.text()).slice(0, MAX_BYTES);
-  return { status: res.status, text, url: res.url || url };
+  const r = await fetchPage(url, fetchImpl);
+  if (r.error === "unsafe_site_url") return { status: 0, text: null, unsafe: true };
+  if (r.error) return { status: 0, text: null, error: r.error };
+  if (!r.html) return { status: r.status, text: null };
+  return { status: r.status, text: r.html.slice(0, MAX_BYTES), url: r.url };
 }
 // robots.txt simples: respeita Disallow do agente "*" (ou do nosso) para o caminho pedido.
 function allowedByRobots(robots, path) {
@@ -63,33 +66,32 @@ function allowedByRobots(robots, path) {
 }
 
 // → { pages:[url], cnpjs:[], emails:[{email,url}], pending?:texto }
-export async function readCompanySite(website, fetchImpl = fetch) {
+// fetchImpl: transporte escolhido por siteTransport (src/site-verification.js); null = ambiente sem transporte seguro.
+export async function readCompanySite(website, fetchImpl) {
   let origin;
   try {
-    const u = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`);
-    if (!["http:", "https:"].includes(u.protocol)) return { pages: [], cnpjs: [], emails: [], pending: "endereço do site inválido" };
-    origin = u.origin;
+    origin = publicSiteUrl(withScheme(website)).origin;
   } catch {
-    return { pages: [], cnpjs: [], emails: [], pending: "endereço do site inválido" };
+    return { pages: [], cnpjs: [], emails: [], pending: "endereço do site recusado: só https público, sem credenciais, IP, porta ou endereço local" };
   }
-  let robots = null;
-  try {
-    const r = await get(fetchImpl, `${origin}/robots.txt`);
-    robots = r.text;
-  } catch {}
+  if (!fetchImpl) return { pages: [], cnpjs: [], emails: [], pending: NO_SITE_TRANSPORT };
+  const robots = (await get(fetchImpl, `${origin}/robots.txt`)).text;
   const pages = [], cnpjs = new Set(), emails = new Map();
+  let otherDomain = false;
   const visit = async (path) => {
     if (!allowedByRobots(robots, path)) return "robots";
-    try {
-      const r = await get(fetchImpl, `${origin}${path}`);
-      if (!r.text) return `HTTP ${r.status}`;
-      pages.push(r.url);
-      for (const c of extractCnpjs(r.text)) cnpjs.add(c);
-      for (const e of extractGenericEmails(r.text, new URL(origin).host)) if (!emails.has(e)) emails.set(e, r.url);
-      return "ok";
-    } catch (e) {
-      return e?.name === "TimeoutError" ? "tempo esgotado" : "fora do ar";
+    const r = await get(fetchImpl, `${origin}${path}`);
+    if (r.unsafe) {
+      // Redirecionamento para outro host ou destino recusado: nada é lido de lá, nada é atribuído a esta candidata.
+      otherDomain = true;
+      return "redirecionamento para outro domínio";
     }
+    if (r.error) return { TimeoutError: "tempo esgotado", site_too_large: "página acima do limite de tamanho", site_redirect_limit: "redirecionamentos demais" }[r.error] ?? "fora do ar";
+    if (!r.text) return `HTTP ${r.status}`;
+    pages.push(r.url);
+    for (const c of extractCnpjs(r.text)) cnpjs.add(c);
+    for (const e of extractGenericEmails(r.text, new URL(origin).host)) if (!emails.has(e)) emails.set(e, r.url);
+    return "ok";
   };
   const home = await visit("/");
   if (!cnpjs.size || !emails.size)
@@ -97,6 +99,8 @@ export async function readCompanySite(website, fetchImpl = fetch) {
       const r = await visit(p);
       if (r === "ok") break;
     }
-  const pending = !pages.length ? `site sem resposta (${home})` : !cnpjs.size ? "CNPJ não publicado nas páginas lidas" : null;
+  const pending = !pages.length
+    ? otherDomain ? "o site redireciona para outro domínio: CNPJ e canal não conciliados (outra entidade possível)" : `site sem resposta (${home})`
+    : !cnpjs.size ? "CNPJ não publicado nas páginas lidas" : null;
   return { pages, cnpjs: [...cnpjs], emails: [...emails].map(([email, url]) => ({ email, url })), pending };
 }

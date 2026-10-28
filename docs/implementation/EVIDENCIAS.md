@@ -4390,3 +4390,57 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Suíte:** `npm run check` com 686 + 2 + 46, sem falhas.
 - **Resíduos antigos:** a 0053 nunca foi aplicada em produção, então não há resíduo real. Nenhuma limpeza retroativa foi executada. Bancos locais antigos podem ter linhas de pessoas já excluídas: elas ficam até uma decisão explícita.
 - Nenhuma publicação, produção, migração remota, Brave, consulta paga, contato, alteração da ponte em execução ou pacote novo.
+
+## 2026-10-28 — Revisão de `4fed1a5`: A3 e A4 (leitura de sites corporativos pelo leitor seguro)
+
+- **Escopo:** só A3 (aviso legal, `src/adapters/people.js`) e A4 (conciliação pelo site, `src/prospect/site.js`). O A1 continua encerrado. A2, A5, A6, A7 e os inconclusivos continuam abertos. A revisão foi feita pelo mesmo agente, sem participação externa.
+- **Causa:**
+  - os dois leitores usavam o fetch comum com `redirect: "follow"`;
+  - o aviso legal seguia link para outro domínio;
+  - a conciliação aceitava `http`, IP literal e `localhost`;
+  - nenhum dos dois usava o transporte com IP validado do executor local.
+- **Correção** (reutiliza `fetchPage` de `src/site-verification.js` e `publicSiteUrl`):
+  - URL inicial, links e cada redirecionamento passam pelas regras antes da requisição:
+    - só `https`, sem credenciais, porta, IP literal nem nome local;
+    - redirecionamento só no mesmo host, até 3 saltos;
+    - 600 kB lidos por fluxo e 15 s de tempo limite.
+  - **Host:** igual sem distinção de maiúsculas e sem um `www.` inicial. Subdomínio, domínio-pai e nome que contém o original contam como outro host.
+  - **Aviso legal:**
+    - link ou redirecionamento para outro host termina em `other_domain`, com o motivo, sem requisição e sem pessoa, e-mail ou oposição;
+    - site registrado em outra empresa termina em `shared_site`, sem leitura.
+  - **Conciliação:**
+    - redirecionamento para outro domínio vira pendência, sem CNPJ nem canal;
+    - site publicado por mais de uma candidata vira pendência ("identidade a conferir").
+  - **Cache do aviso legal:** só é reaproveitada a leitura com a marca do leitor seguro (`reader: "site-seguro-1"`) e no mesmo host; o resto é lido de novo. A tela da descoberta também não mostra cache sem essa procedência.
+  - **API oficial:** o BrasilAPI mantém o leitor próprio.
+- **Garantias por ambiente** (`siteTransport`):
+
+  | Ambiente | Transporte | Garantia |
+  | --- | --- | --- |
+  | Executor local (prévia em Node, `WEB_SITE_FETCH`) | resolve uma vez e conecta ao IP validado | IPv4 e IPv6 não públicos recusados, inclusive mapeados; TLS validado |
+  | Worker publicado | fetch da plataforma | só as regras de URL e de redirecionamento. **O IP resolvido e o conectado não são verificáveis no Worker:** essa parte do A3/A4 continua **pendente** nesse ambiente |
+  | Local sem esse transporte (ex.: `wrangler dev`) | nenhum | a leitura é recusada (`unavailable_here`), sem fetch comum |
+
+  A prévia em demonstração liga o transporte ao fetch simulado, porque nela toda a rede é fictícia.
+- **Testes:** `tests/leitura-site-segura.test.mjs` (12), com o transporte real e resolvedor e conexão controlados. O fetch comum simulado segue redirecionamento como o real. Os testes passam pelos fluxos reais (`researchCompany` e o motor de prospecção) e conferem a lista de conexões. Cobrem:
+  - https público normal;
+  - `http`, `localhost`, IP literal (v4, v6 e decimal), credenciais, porta, nome com IP privado (v4, v6, mapeado e misto);
+  - redirecionamento para IP privado, outro host, subdomínio e nome que contém o original;
+  - `www` aceito;
+  - link do aviso legal para outro domínio, com pessoa e oposição;
+  - site compartilhado;
+  - troca de resolução entre validação e conexão;
+  - limite de saltos e de tamanho;
+  - cache sem procedência ou de outro host;
+  - ambientes;
+  - motor sem conciliar o CNPJ da outra entidade.
+- **Contraprova** no código anterior: 9 dos 12 falham, por conexão ao destino proibido, pessoa vinda do cache ou CNPJ de outra entidade. Os 3 que passam são o caso normal e dois casos que o transporte seguro já protegia quando chamado direto.
+- **Suíte:** `npm run check` com 698 + 2 + 46, sem falhas. Navegador não executado, porque a interface não mudou.
+- **Limitações restantes:**
+  - No Worker, a validação do IP continua pendente.
+  - Outros leitores de site, fora do A3/A4 (pessoas do site oficial, canais, papel comercial), ainda caem no fetch comum quando falta o transporte seguro no ambiente local.
+  - A conciliação aceita e-mail geral de domínio-pai ou subdomínio (`extractGenericEmails`), sem mudança aqui.
+- **Registros antigos:** sem limpeza nem alteração retroativa. Convém conferir, em leitura somente:
+  - as pessoas `source_kind='impressum'` cujo `source_url` tem host diferente do site da empresa (o código fazia isso desde 28/09, já em produção);
+  - os CNPJs conciliados pelo site (`source: company-site`) de candidatas cujo site redireciona.
+- Nenhuma publicação, produção, migração remota, Brave, consulta paga, contato, alteração da ponte em execução ou pacote novo.

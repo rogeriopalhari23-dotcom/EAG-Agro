@@ -144,7 +144,23 @@ const snippet = (text, re) => {
 export const htmlText = (html) => text(html);
 const text = (html) => html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/\s+/g, " ");
 const SUB = /href="([^"#]*(impressum|imprint|legal|aviso-legal|mentions|note-legali|kontakt|contact|contatti|contacto|contato|about|ueber-uns|uber-uns|über-uns|chi-siamo|azienda|empresa|nosotros|quienes-somos|quem-somos|institucional|unternehmen)[^"#]*)"/gi;
+// Comparação de host explícita: o mesmo nome, sem distinção de maiúsculas e sem UM "www." inicial. Subdomínio, domínio-pai
+// ou nome que apenas contém o original são outros hosts.
 export const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
+// Transporte dos leitores de sites corporativos, por ambiente:
+//  - executor local (prévia em Node): env.WEB_SITE_FETCH, que resolve uma vez, recusa endereço não público (IPv4 e IPv6,
+//    inclusive mapeados) e conecta ao IP validado (scripts/lib/public-site-fetch.mjs);
+//  - Worker publicado: o fetch da plataforma. O Worker não vê o IP resolvido nem o conectado: valem só as regras da URL e
+//    dos redirecionamentos (fetchPage); a validação do IP fica pendente nesse ambiente;
+//  - ambiente local sem esse transporte (ex.: wrangler dev, que roda na máquina e alcança a rede local): nenhum (null) —
+//    a leitura é recusada, sem tentativa com o fetch comum.
+// deps.siteFetch / deps.fetch: injeção dos testes e do motor (mesmo transporte já escolhido por quem chama).
+export function siteTransport(env, deps = {}) {
+  return deps.siteFetch ?? env?.WEB_SITE_FETCH ?? deps.fetch ?? (env?.ENVIRONMENT === "local" ? null : fetch);
+}
+// Site registrado sem esquema ("empresa.com.br") é lido como https; o esquema informado é mantido (http é recusado depois).
+export const withScheme = (website) => (/^https?:\/\//i.test(String(website ?? "")) ? String(website) : `https://${website}`);
+export const NO_SITE_TRANSPORT = "leitura de site indisponível neste ambiente local: falta o transporte que valida e fixa o IP resolvido (use a prévia local)";
 // Leitor seguro de uma página (endereço público, redirecionamento só no mesmo domínio, limite de tamanho), também usado
 // pela extração de canais (src/channel-extraction.js).
 export async function fetchPage(url, fetchImpl) {

@@ -11,6 +11,7 @@ import { SEGMENT_PRESETS } from "../rodada/segments.js";
 import { provenanceHeaders } from "../provenance.js";
 import { DEFAULT_PROFILE, POLICY_TEMPLATE, uncoveredLimitations, AMENDMENT } from "./defaults.js";
 import { readCompanySite } from "./site.js";
+import { siteTransport, hostOf, withScheme } from "../site-verification.js";
 import { commodityLabelOf } from "../catalog-names.js";
 import { fetchAbicRoasters } from "../adapters/abic.js";
 import { nationalSources, foreignSources, inventory } from "../sources-applicable.js";
@@ -800,8 +801,21 @@ const NATIONAL = {
     }
     const batch = todo.slice(0, SITES_PER_CYCLE);
     const found = [];
+    // Site publicado por mais de uma candidata (nomes diferentes): domínio de grupo ou compartilhado não comprova identidade
+    // jurídica; o CNPJ lido não é atribuído automaticamente a nenhuma delas.
+    const namesByHost = new Map();
+    for (const c of rows) if (!c.registrationId && c.hints?.website) {
+      const h = hostOf(withScheme(c.hints.website));
+      if (h) namesByHost.set(h, new Set([...(namesByHost.get(h) ?? []), c.name]));
+    }
+    const transport = siteTransport(env, ctx.deps);
     for (const [website, c] of batch) {
-      const r = await readCompanySite(website, ctx.fetch);
+      const sharedBy = namesByHost.get(hostOf(withScheme(website)))?.size ?? 0;
+      if (sharedBy > 1) {
+        state.sites[website] = { pages: 0, cnpjs: [], emails: [], pending: `site publicado por ${sharedBy} candidatas diferentes: identidade a conferir, CNPJ não atribuído automaticamente` };
+        continue;
+      }
+      const r = await readCompanySite(website, transport);
       state.sites[website] = { pages: r.pages.length, cnpjs: r.cnpjs, emails: r.emails, pending: r.pending ?? null };
       for (const cnpj of r.cnpjs.slice(0, 3)) found.push({ name: c.name, registrationId: cnpj, website, sourceUrl: r.pages[0] });
     }

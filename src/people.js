@@ -18,6 +18,7 @@ import { productFor, productLinkStatement, productLinks } from "./contact-produc
 import { readPeople, normalizeTitle } from "./person-extraction.js";
 import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
 import { officialSite } from "./company-channels.js";
+import { siteTransport, hostOf, withScheme } from "./site-verification.js";
 import { commodityList } from "./catalog-names.js";
 import { recordObjections, objectionsFor, dataUseBlocked, restrictionReasons, REASON_LABEL } from "./objections.js";
 
@@ -91,9 +92,16 @@ export const siteOrigin = (website) => {
     return null;
   }
 };
+// Procedência do cache: só a leitura feita pelo leitor seguro (marca IMPRESSUM_READER) e com a página no mesmo host do
+// site. Resultado anterior (fetch comum, que seguia redirecionamento e link para outro domínio) ou de outro host não é
+// reaproveitado: a próxima pesquisa lê de novo, pelo leitor seguro. Nada é apagado ou reescrito por causa disso.
+export const IMPRESSUM_READER = "site-seguro-1";
+export const usableImpressum = (payload, origin) => payload?.reader === IMPRESSUM_READER && (!payload.url || hostOf(payload.url) === hostOf(origin));
 export async function cachedImpressum(env, origin, at) {
   const r = await s(env, "SELECT * FROM research_cache WHERE source='impressum' AND external_id=? AND refresh_after>?", origin, at).first();
-  return r ? { ...JSON.parse(await decryptPii(r.result_json, env)), checkedAt: r.checked_at, fromCache: true } : null;
+  if (!r) return null;
+  const payload = JSON.parse(await decryptPii(r.result_json, env));
+  return usableImpressum(payload, origin) ? { ...payload, checkedAt: r.checked_at, fromCache: true } : null;
 }
 export async function impressumWithCache(env, website, at, f) {
   const origin = siteOrigin(website);
@@ -101,7 +109,9 @@ export async function impressumWithCache(env, website, at, f) {
   // Leitura anterior a 2026-10-27 não guardou a oposição declarada: lida de novo uma vez para não perdê-la.
   if (hit && Array.isArray(hit.objections)) return { result: { ...hit, requests: 0 }, stmt: null };
   const r = await impressumPeople(website, f);
-  const payload = { status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
+  const payload = { reader: IMPRESSUM_READER, status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, note: r.note ?? null, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
+  // Ambiente sem transporte seguro: nada foi lido; nada é guardado (outro ambiente pode ler).
+  if (r.status === "unavailable_here") return { result: { ...payload, checkedAt: at, fromCache: false }, stmt: null };
   // Resultado sem aviso legal lido (inacessível ou não achado) expira em 7 dias para nova tentativa; lido, 180 dias.
   const days = r.status === "ok" || r.status === "blocked_by_robots" ? PEOPLE_REFRESH_DAYS.impressum : 7;
   const stmt = s(
@@ -124,9 +134,16 @@ async function findPeople(c, unit, deps, env, at, { siteOnly = false, commoditie
     }
   }
   if (!siteOnly && c.website && IMPRESSUM_COUNTRIES.has(c.country_code)) {
-    const { result, stmt } = await impressumWithCache(env, c.website, at, f);
-    if (stmt) deps.cacheStmts = [...(deps.cacheStmts ?? []), stmt];
-    out.push({ kind: "impressum", ...result });
+    // Site registrado também em outra empresa: o aviso legal pode ser do grupo; não é lido nem atribuído automaticamente
+    // (mesma regra dos canais publicados). Domínio permitido não comprova identidade jurídica.
+    const h = hostOf(withScheme(c.website));
+    const shared = h && (await s(env, "SELECT id,website FROM companies WHERE tenant_id=? AND id<>? AND website IS NOT NULL", c.tenant_id, c.id).all()).results.some((o) => hostOf(withScheme(o.website)) === h);
+    if (shared) out.push({ kind: "impressum", status: "shared_site", requests: 0, url: null, people: [], objections: [], note: "o mesmo site está registrado em outra empresa cadastrada: aviso legal do grupo não é atribuído automaticamente" });
+    else {
+      const { result, stmt } = await impressumWithCache(env, c.website, at, siteTransport(env, deps));
+      if (stmt) deps.cacheStmts = [...(deps.cacheStmts ?? []), stmt];
+      out.push({ kind: "impressum", ...result });
+    }
   }
   // Site oficial da empresa, em qualquer país (2026-10-27): equipe, compras, contato e aviso legal; só pessoa com cargo
   // publicado ao lado do nome (src/person-extraction.js).
