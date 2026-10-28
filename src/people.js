@@ -9,7 +9,7 @@ import { requireWebRegistration } from "./web-permissions.js";
 // depois do prazo de atualização da fonte.
 import { bodyJson, fail, str, oneOf, url, requireRole, WRITE_ROLES } from "./http.js";
 import { statement as s, company, commit, companyLock, auditStatement, now } from "./store.js";
-import { encryptPii, decryptPii, secretKey, identifierHash } from "./crypto.js";
+import { encryptPii, decryptPii, secretKey, identifierHash, personNameHash as nameHash } from "./crypto.js";
 import { isSuppressed } from "./operations.js";
 import { validTimezone } from "./parameter-registry.js";
 import { impressumPeople, brasilApiCnpj, PEOPLE_REFRESH_DAYS } from "./adapters/people.js";
@@ -19,6 +19,7 @@ import { readPeople, normalizeTitle } from "./person-extraction.js";
 import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
 import { officialSite } from "./company-channels.js";
 import { commodityList } from "./catalog-names.js";
+import { recordObjections, objectionsFor, dataUseBlocked, restrictionReasons, REASON_LABEL } from "./objections.js";
 
 const MAX_PEOPLE = 3;
 // Pessoas de compras lidas no site oficial podem passar do limite geral, até este total.
@@ -56,12 +57,7 @@ export function titleLabel(title, kind = "impressum") {
   return n.confirmed ? `${n.pt} (cargo normalizado pelo Compass)` : n.pt;
 }
 
-export async function nameHash(env, tenant, companyId, name) {
-  const key = await secretKey(env, "SUPPRESSION_HMAC_KEY", { name: "HMAC", hash: "SHA-256" }, ["sign"]);
-  const norm = name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter(Boolean).sort().join(" ");
-  const d = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${tenant}:person:${companyId}:${norm}`));
-  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
-}
+export { personNameHash as nameHash } from "./crypto.js";
 // E-mail publicado: pessoal só se a parte local contém o nome/sobrenome da pessoa; caixa genérica é da empresa.
 export function emailScope(email, name, kind) {
   if (!email) return null;
@@ -102,9 +98,10 @@ export async function cachedImpressum(env, origin, at) {
 export async function impressumWithCache(env, website, at, f) {
   const origin = siteOrigin(website);
   const hit = origin && (await cachedImpressum(env, origin, at));
-  if (hit) return { result: { ...hit, requests: 0 }, stmt: null };
+  // Leitura anterior a 2026-10-27 não guardou a oposição declarada: lida de novo uma vez para não perdê-la.
+  if (hit && Array.isArray(hit.objections)) return { result: { ...hit, requests: 0 }, stmt: null };
   const r = await impressumPeople(website, f);
-  const payload = { status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, requests: r.requests };
+  const payload = { status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
   // Resultado sem aviso legal lido (inacessível ou não achado) expira em 7 dias para nova tentativa; lido, 180 dias.
   const days = r.status === "ok" || r.status === "blocked_by_robots" ? PEOPLE_REFRESH_DAYS.impressum : 7;
   const stmt = s(
@@ -190,6 +187,16 @@ async function research(env, actor, rid, c, deps) {
   // ou pessoas de outras áreas não ocupam as vagas antes de um responsável pertinente. Todas as extraídas são avaliadas;
   // gravadas: até 5 quando há alguém pertinente (3 sem); as demais ficam contadas na fonte, sem cadastro.
   for (const src of found) sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null });
+  // Oposição declarada (2026-10-27) nas páginas lidas agora (aviso legal e site): gravada antes de qualquer cadastro.
+  const imp = found.find((x) => x.kind === "impressum" && x.status === "ok");
+  const objFound = found.flatMap((x) => x.objections ?? []);
+  const okUrls = [...new Set([...(imp?.url ? [imp.url] : []), ...found.filter((x) => x.kind === "company_site").flatMap((x) => (x.pages ?? []).filter((pg) => pg.status === 200).map((pg) => pg.url))])];
+  await recordObjections(env, actor, rid, c, objFound, { okUrls, legalNotice: imp ? { email: imp.email, phone: imp.phone } : null, at, nameHashOf: (n) => nameHash(env, actor.tenant_id, c.id, n) });
+  const blockedUse = dataUseBlocked(await objectionsFor(env, actor.tenant_id, c.id));
+  if (blockedUse.persons) {
+    for (const src of found) if ((src.people ?? []).length) { const k = sources.findIndex((x) => x.kind === src.kind); if (k >= 0) sources[k] = { ...sources[k], note: `${blockedUse.review ? "cláusula de oposição em revisão" : "oposição declarada ao uso comercial dos dados"}: ${src.people.length} pessoa(s) lida(s), nenhuma cadastrada` }; }
+    for (const src of found) src.people = [];
+  }
   const rankOf = (src, p) => {
     if (src.kind !== "company_site") return 3;
     const t = p.title ?? {};
@@ -268,6 +275,13 @@ async function research(env, actor, rid, c, deps) {
   );
   await commit(env, stmts);
   return { companyId: c.id, reused: false, added, evidence, requests, sources, tally };
+}
+
+// Oposição declarada ao uso comercial dos dados (src/objections.js): bloqueia o cadastro abrangido, sem apagar nada.
+async function assertDataUseAllowed(env, tenant, companyId, what) {
+  const b = dataUseBlocked(await objectionsFor(env, tenant, companyId));
+  if (what === "persons" ? b.persons : b.company)
+    fail(409, b.review ? "objection_review" : "data_use_objection", b.review ? "Cláusula de oposição em revisão: o cadastro de dados desta empresa fica parado até a revisão (detalhes da empresa)." : "A empresa declarou oposição ao uso comercial dos dados: este cadastro não é feito (fonte, alcance e condições nos detalhes da empresa).");
 }
 
 // POST /api/foreign-searches/:id/people/research — lote pequeno das empresas aderentes da busca ainda não pesquisadas.
@@ -471,6 +485,7 @@ function linkedinProfile(r) {
 export async function acceptPerson(request, env, actor, rid, companyId, pid) {
   requireRole(actor, WRITE_ROLES);
   const c = await company(env, actor, companyId);
+  await assertDataUseAllowed(env, actor.tenant_id, c.id, "persons");
   const r = await candidateOf(env, actor, companyId, pid);
   if (r.status !== "to_validate") fail(409, "person_decided", r.status === "accepted" ? "Pessoa já aceita." : "Pessoa descartada.");
   const i = await bodyJson(request);
@@ -514,6 +529,7 @@ export async function dismissPerson(request, env, actor, rid, companyId, pid) {
 export async function addPerson(request, env, actor, rid, companyId) {
   requireRole(actor, WRITE_ROLES);
   const c = await company(env, actor, companyId);
+  await assertDataUseAllowed(env, actor.tenant_id, c.id, "persons");
   const i = await bodyJson(request);
   const name = str(i.name, "nome", 200);
   const title = str(i.title, "cargo", 200);
@@ -577,6 +593,8 @@ export async function setPurchaseEvidence(request, env, actor, rid, companyId, p
 export async function addChannel(request, env, actor, rid, companyId) {
   requireRole(actor, WRITE_ROLES);
   const c = await company(env, actor, companyId);
+  await assertDataUseAllowed(env, actor.tenant_id, c.id, "company");
+  if (restrictionReasons(await objectionsFor(env, actor.tenant_id, c.id)).length) fail(409, "contact_objection", "A empresa declarou oposição ao contato comercial: o canal não é registrado para abordagem (fonte e alcance nos detalhes da empresa).");
   const i = await bodyJson(request);
   const email = str(i.email, "e-mail", 320);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(422, "invalid_email", "E-mail inválido.");

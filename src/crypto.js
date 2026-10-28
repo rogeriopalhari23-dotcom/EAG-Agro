@@ -106,3 +106,12 @@ export async function messageKey(env, tenant, messageId) {
   const digest = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${tenant}:message-id:${String(messageId).trim()}`));
   return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+
+// Hash da pessoa NESTA empresa (nome normalizado; mesma pessoa = mesmo hash; outra empresa = outro hash). Usado pelo
+// cadastro de pessoas (src/people.js) e pela oposição declarada por pessoa (src/objections.js).
+export async function personNameHash(env, tenant, companyId, name) {
+  const key = await secretKey(env, "SUPPRESSION_HMAC_KEY", { name: "HMAC", hash: "SHA-256" }, ["sign"]);
+  const norm = name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter(Boolean).sort().join(" ");
+  const d = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${tenant}:person:${companyId}:${norm}`));
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}

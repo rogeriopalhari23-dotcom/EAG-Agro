@@ -19,6 +19,7 @@ import { manualTaskStatements, recipientPhone, phoneSuppressed } from "./tasks.j
 import { copyConfig, copiesFor } from "./internal-copy.js";
 import { localDate } from "./timezone.js";
 import { emailT11Cleared, internalTestException } from "./compliance.js";
+import { objectionsFor, restrictionReasons, REASON_LABEL, NEXT_ACTION } from "./objections.js";
 
 const ROLES = ["decision_maker", "influencer", "provisional_decision_maker"];
 async function sha256(text) {
@@ -52,6 +53,10 @@ async function context(env, actor, companyId, campaignId, contactIds, opts = {})
   await internationalGate(env, actor.tenant_id, c);
   const company = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
   if (!company) fail(404, "company_not_found", "Empresa não encontrada.");
+  // Oposição declarada (2026-10-27): empresa inteira bloqueia qualquer ficha; pessoa/canal, só os destinatários abrangidos.
+  const objections = await objectionsFor(env, actor.tenant_id, companyId);
+  const companyBlock = restrictionReasons(objections);
+  if (companyBlock.length) fail(409, companyBlock.some((r) => r.startsWith("objection_review")) ? "objection_review" : "contact_objection", `Ficha bloqueada: ${companyBlock.map((r) => REASON_LABEL[r] ?? r).join("; ")}. ${NEXT_ACTION}`);
   const openclaw = await s(env, "SELECT retired_in_openclaw FROM openclaw_transfers WHERE tenant_id=? AND company_id=?", actor.tenant_id, companyId).first();
   if (openclaw && !openclaw.retired_in_openclaw) fail(409, "openclaw_active", "Empresa ainda ativa no OpenClaw: registre a retirada antes (R25.3).");
   const profile = await s(
@@ -70,6 +75,9 @@ async function context(env, actor, companyId, campaignId, contactIds, opts = {})
   for (const id of [...new Set(contactIds)]) {
     const ct = await s(env, "SELECT * FROM contacts WHERE tenant_id=? AND id=? AND company_id=?", actor.tenant_id, str(id, "contato", 80), companyId).first();
     if (!ct) fail(422, "invalid_recipients", "Contato não pertence à empresa.");
+    const pc = objections.length ? await s(env, "SELECT name_hash FROM person_candidates WHERE contact_id=? LIMIT 1", ct.id).first() : null;
+    const rr = objections.length ? restrictionReasons(objections, { kind: ct.contact_kind, personNameHash: pc?.name_hash ?? null, emailHash: ct.email_hash, phoneHash: null }) : [];
+    if (rr.length) fail(409, rr.some((r) => r.startsWith("objection_review")) ? "objection_review" : "contact_objection", `Destinatário bloqueado: ${rr.map((r) => REASON_LABEL[r] ?? r).join("; ")}.`);
     if (purpose === "identify_buyer" && ct.contact_kind !== "company_channel") fail(422, "recipient_not_channel", "A ficha de identificação vai ao canal geral publicado da empresa, não a uma pessoa.");
     if (purpose === "meeting" && ct.contact_kind === "company_channel") fail(422, "recipient_is_channel", "Canal geral da empresa não é decisor: use a ficha de identificação do responsável.");
     if (purpose === "meeting" && !ROLES.includes(ct.prospect_role)) fail(422, "recipient_role", "Destinatário precisa ser decisor, decisor provisório ou influenciador (PV8).");

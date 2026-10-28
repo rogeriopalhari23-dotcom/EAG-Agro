@@ -64,9 +64,11 @@ async function releaseWaiting(env, tenant, at) {
 // Itens do R19.2 por passo. Devolve { ok } ou { skip: motivo } (volta depois) ou { cancel/block: motivo } (definitivo).
 export async function preSendCheck(env, row, ctx) {
   const reasons = await restrictionsFor(env, row.tenant_id, {
-    companyId: row.company_id, campaignId: ctx.campaignId, commodity: row.commodity, emailHash: row.email_hash,
+    companyId: row.company_id, campaignId: ctx.campaignId, commodity: row.commodity, emailHash: row.email_hash, contactId: row.contact_id,
   });
   if (reasons.includes("suppressed")) return { cancel: "suppressed" }; // 1
+  // Oposição declarada (ou cláusula em revisão): o provedor não é chamado; o envio fica bloqueado com o motivo.
+  if (reasons.some((r) => r.startsWith("objection"))) return { block: reasons.filter((r) => r.startsWith("objection")).join(",") };
   if (reasons.length) return { skip: reasons.join(",") }; // 2, 5, 6, OpenClaw
   const approval = await s(
     env,

@@ -15,6 +15,7 @@ import { canHaveFicha, contactTargetFlag } from "./profiles.js";
 import { validationLinks } from "./discovery.js";
 import { companyRoles } from "./company-roles.js";
 import { channelsView } from "./company-channels.js";
+import { objectionsView } from "./objections.js";
 import { companyBuyerStatus } from "./buyer-research.js";
 import { ROLES, matchesRoleFilter } from "./commercial-roles.js";
 
@@ -269,6 +270,9 @@ async function companyCard(env, actor, x, row, productId) {
   const fichaRow = x.campaign_id
     ? await s(env, "SELECT id,status FROM fichas WHERE tenant_id=? AND company_id=? AND campaign_id=? AND status IN ('draft','in_approval','approved') ORDER BY updated_at DESC LIMIT 1", actor.tenant_id, row.id, x.campaign_id).first()
     : null;
+  // Oposição declarada (2026-10-27): primeira pendência, com a próxima ação permitida.
+  const objectionNow = await objectionsView(env, actor.tenant_id, row.id);
+  if (objectionNow.active) pending.unshift(`${objectionNow.label[0].toUpperCase()}${objectionNow.label.slice(1)}. ${objectionNow.nextAction}`);
   if (fichaRow?.status === "in_approval") pending.unshift("Ficha aguardando sua aprovação: os bloqueios estão listados na própria ficha.");
   else if (fichaRow?.status === "approved") pending.unshift("Ficha aprovada: acompanhe os envios e respostas em Abordagem.");
   else if (fichaRow?.status === "draft") pending.unshift("Ficha em rascunho: conclua e envie para aprovação.");
@@ -291,6 +295,7 @@ async function companyCard(env, actor, x, row, productId) {
     commercialRoles: roles,
     // Canais publicados no site oficial (src/company-channels.js): finalidade, fonte e situação; não validados para envio.
     publishedChannels: await channelsView(env, actor.tenant_id, row.id),
+    objections: await objectionsView(env, actor.tenant_id, row.id),
     // Responsáveis por compras desta commodity (src/buyer-research.js): o melhor nível sustentado entre as pessoas.
     buyerSearch: companyBuyerStatus({ evidence: (await s(env, "SELECT * FROM person_evidence WHERE tenant_id=? AND company_id=?", actor.tenant_id, row.id).all()).results, research: await s(env, "SELECT sources_json FROM people_research WHERE company_id=?", row.id).first(), commodity: x.commodity ?? null }),
     profile: profile ? { class: profile.profile_class, label: PROFILE_LABEL[profile.profile_class], icpStatus: profile.icp_status, icpLabel: ICP_LABEL[profile.icp_status] } : null,

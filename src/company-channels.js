@@ -13,6 +13,7 @@ import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { classifyResult } from "./adapters/brave.js";
 import { readChannels, PURPOSES, KIND_LABEL, purposeBasis, channelStatus, RESEARCH_LABEL } from "./channel-extraction.js";
+import { recordObjections, objectionsFor, dataUseBlocked } from "./objections.js";
 
 const DAYS = { ok: 90, none_found: 90, no_site: 30, shared_site: 30, invalid_site: 30 };
 const RETRY_DAYS = 7;
@@ -39,6 +40,7 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
   const site = officialSite(c.website);
   const prev = await s(env, "SELECT * FROM channel_research WHERE tenant_id=? AND company_id=?", tenant, c.id).first();
   if (prev && prev.refresh_after > at && (prev.origin ?? null) === (site ?? null)) return { companyId: c.id, status: prev.status, reused: true, added: 0, updated: 0, missing: 0, requests: 0 };
+  if (dataUseBlocked(await objectionsFor(env, tenant, c.id)).company) return { companyId: c.id, status: "objection", reused: false, added: 0, updated: 0, missing: 0, requests: 0, note: "oposição declarada ao uso comercial dos dados: canais não lidos nem cadastrados" };
   let r;
   if (!site) r = { status: c.website ? "invalid_site" : "no_site", note: c.website ? "o site registrado não é um site de empresa utilizável (mapa, diretório, rede social ou endereço inválido)" : "empresa sem site oficial registrado", pages: [], channels: [], excluded: [], requests: 0 };
   else {
@@ -48,9 +50,15 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
       ? { status: "shared_site", note: `o mesmo site está registrado em ${others.length} outra(s) empresa(s) cadastrada(s): canal do grupo não é atribuído automaticamente a cada uma`, pages: [], channels: [], excluded: [], requests: 0 }
       : await readChannels(site, deps.siteFetch ?? env.WEB_SITE_FETCH ?? deps.fetch ?? fetch);
   }
+  if (r.objections?.length || (r.pages ?? []).length)
+    await recordObjections(env, actor, rid, c, r.objections ?? [], { okUrls: (r.pages ?? []).filter((p) => p.status === 200).map((p) => p.url), at });
+  if (r.objections?.length && dataUseBlocked(await objectionsFor(env, tenant, c.id)).company) {
+    r.channels = [];
+    r.note = "oposição declarada ao uso comercial dos dados encontrada nas páginas lidas: canais não cadastrados";
+  }
   const stmts = [];
   let added = 0, updated = 0, missing = 0;
-  if (["ok", "none_found"].includes(r.status)) {
+  if (["ok", "none_found"].includes(r.status) && !(r.objections?.length && dataUseBlocked(await objectionsFor(env, tenant, c.id)).company)) {
     const existing = (await s(env, "SELECT id,kind,value_hash,purpose,status FROM company_channels WHERE tenant_id=? AND company_id=?", tenant, c.id).all()).results;
     const byKey = new Map(existing.map((x) => [`${x.kind}|${x.value_hash}`, x]));
     const seen = new Set();
@@ -121,6 +129,7 @@ export async function researchBatch(request, env, actor, rid, deps = {}) {
     if (!c) continue;
     const prev = await s(env, "SELECT origin,refresh_after FROM channel_research WHERE tenant_id=? AND company_id=?", actor.tenant_id, id).first();
     if (prev && prev.refresh_after > at && (prev.origin ?? null) === (officialSite(c.website) ?? null)) continue;
+    if (dataUseBlocked(await objectionsFor(env, actor.tenant_id, id)).company) continue;
     todo.push(c);
   }
   const results = [];

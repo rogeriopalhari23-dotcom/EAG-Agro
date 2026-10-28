@@ -91,7 +91,7 @@ async function taskBlocks(env, tenant, t) {
     t.contact_id ? s(env, "SELECT email_hash FROM contacts WHERE id=?", t.contact_id).first().then((x) => x?.email_hash ?? null) : null,
     t11Cleared(env, tenant, t.company_id, t.kind),
   ]);
-  const reasons = await restrictionsFor(env, tenant, { companyId: t.company_id, campaignId: campaign, commodity: t.commodity, emailHash, phoneHash: t.phone_hash });
+  const reasons = await restrictionsFor(env, tenant, { companyId: t.company_id, campaignId: campaign, commodity: t.commodity, emailHash, phoneHash: t.phone_hash, contactId: t.contact_id ?? null });
   if (CALLS.has(t.kind) && !t.phone_hash) reasons.push(`phone_${t.phone_issue || "missing"}`);
   if (!t11) reasons.push("t11_pending");
   return reasons;

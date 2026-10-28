@@ -6,6 +6,10 @@
 // Nada vem do LinkedIn: automação e extração são proibidas pelo User Agreement §8.2 (linkedin.com/help, a1341387).
 // Nenhum e-mail é deduzido de padrão de domínio: só o que está publicado na fonte, com a URL.
 import { AdapterError } from "./errors.js";
+import { detectObjections } from "../contact-objection.js";
+import { htmlText } from "../site-verification.js";
+// Oposição declarada na mesma página (src/contact-objection.js), com o idioma da página.
+const objectionsOf = (html, url) => detectObjections(htmlText(html), { url, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(html ?? "")?.[1] ?? "de").toLowerCase() });
 
 const UA = "EAG-Compass/0.3 (+uso interno EAG Agro)";
 const TIMEOUT = 15000;
@@ -109,7 +113,7 @@ export async function impressumPeople(website, fetchImpl = fetch) {
     if (!robotsAllows(robots.text, path)) return { status: "blocked_by_robots", requests, url: origin + path, people: [] };
     requests++;
     const r = await get(origin + path, fetchImpl);
-    if (r.status === 200 && /impressum/i.test(r.text)) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text) };
+    if (r.status === 200 && /impressum/i.test(r.text)) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text), objections: objectionsOf(r.text, r.url) };
     if (requests >= 3) break;
   }
   requests++;
@@ -123,7 +127,7 @@ export async function impressumPeople(website, fetchImpl = fetch) {
   if (!robotsAllows(robots.text, new URL(target).pathname)) return { status: "blocked_by_robots", requests, url: target, people: [] };
   requests++;
   const r = await get(target, fetchImpl);
-  if (r.status === 200) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text) };
+  if (r.status === 200) return { status: "ok", requests, url: r.url, ...parseImpressum(r.text), objections: objectionsOf(r.text, r.url) };
   return { status: r.status === 404 || r.status === 410 ? "not_found" : "unreachable", httpStatus: r.status, requests, url: target, people: [] };
 }
 

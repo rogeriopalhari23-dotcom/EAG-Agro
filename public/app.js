@@ -1722,6 +1722,7 @@ async function companyNode(id, offset = 0, inDrawer = false) {
   node.dataset.step = String(COMPANY_STEP[c.pipeline_status] ?? 1);
   state.ctxCompany = { id, name: c.trade_name || c.legal_name };
   if (!inDrawer) node.append(button("Voltar às empresas", () => navigate("Empresas")));
+  node.append(objectionPanel(id));
   node.append(details("Canais publicados da empresa", channelsPanel(id)));
   node.append(details("Pessoas de compras", peoplePanel(id)));
   for (const d of data.demands) {
@@ -3720,7 +3721,7 @@ function companyResult(c) {
       "div",
       {},
       text("strong", c.name),
-      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles), ...channelTags(c.publishedChannels), c.buyerSearch ? text("span", c.buyerSearch.label, c.buyerSearch.state === "purchasing_commodity" ? "tag ok" : "tag warn") : null),
+      el("div", { class: "tags" }, text("span", c.buyerStatusLabel, BUYER_TAG[c.buyerStatus] || "tag"), c.triage?.priority === "secondary" ? text("span", "prioridade secundária", "tag warn") : null, ...roleTags(c.commercialRoles), ...objectionTags(c.objections), ...channelTags(c.publishedChannels), c.buyerSearch ? text("span", c.buyerSearch.label, c.buyerSearch.state === "purchasing_commodity" ? "tag ok" : "tag warn") : null),
       text("small", `${why} · ${size} · ${contact}`),
       text("small", `Próximo passo: ${nextStep}`),
     ),
@@ -3736,6 +3737,7 @@ function companyResult(c) {
         text("small", `Porte: ${c.size ? `${c.size.label} — ${c.size.basis}, ${c.size.reference} (fonte: ${c.size.source || "sem fonte"})` : "desconhecido — pendência pesquisável"} · Atividade: ${c.activity ? `${c.activity.text} (fonte: ${c.activity.source})` : "não registrada"} · Perfil: ${c.profile ? `${c.profile.label}, ${c.profile.icpLabel}` : "não registrado"}`),
         c.website ? el("small", {}, "Site: ", el("a", { href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website)) : text("small", "Site: não registrado"),
         roleDetails(c.commercialRoles),
+        c.objections?.active ? details("Oposição declarada pela empresa", objectionBlock(c.objections)) : null,
         c.publishedChannels ? details("Canais publicados da empresa", channelsBlock(c.publishedChannels, c.id)) : null,
         lazyDetails("Responsáveis por compras", () => peoplePanel(c.id, state.searchProductId ?? null)),
         c.importEvidence.length
@@ -3756,6 +3758,42 @@ function companyResult(c) {
 
 // Pessoas de compras (dois radares): fontes permitidas (Impressum, QSA), pesquisa assistida e registro manual com fonte.
 // Carrega sob demanda; a pesquisa só consulta fontes quando a pessoa pede e reaproveita o que ainda está no prazo.
+// Oposição declarada pela empresa (src/objections.js): etiqueta no resumo, próxima ação permitida e, recolhidos,
+// trecho original, resumo traduzido, alcance, condições, fonte e histórico. Nada aqui libera contato.
+function objectionTags(v) {
+  return v?.active ? [text("span", v.label, "tag bad")] : [];
+}
+function objectionBlock(v) {
+  return el(
+    "div",
+    { class: "rows" },
+    text("strong", v.label),
+    text("small", v.nextAction),
+    v.blocks.length ? el("div", {}, text("small", "Bloqueado pelo servidor:"), el("ul", {}, ...v.blocks.map((b) => el("li", {}, b)))) : null,
+    ...v.items.map((o) =>
+      details(
+        `${o.statusLabel} — ${o.summary}`,
+        el(
+          "div",
+          { class: "rows" },
+          o.conditions.length ? text("small", `Condições citadas na fonte (não presumidas): ${o.conditions.join("; ")}.`) : text("small", "Nenhuma condição ou exceção citada nesta frase."),
+          text("small", `Interpretação: ${o.interpretation}`),
+          text("small", `Motivo: ${o.reason}.`),
+          el("small", {}, `Trecho original da fonte${o.quoteLang ? ` (${o.quoteLang})` : ""}: "${o.quote}" · `, el("a", { href: o.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte")),
+          text("small", `${o.detectedBy}; lida em ${o.firstSeenAt.slice(0, 10)}, última leitura em ${o.lastSeenAt.slice(0, 10)}.`),
+          o.missingSince ? text("small", `Para revisar: ${o.missingNote}`) : null,
+        ),
+      ),
+    ),
+    text("small", v.notice, "muted"),
+  );
+}
+function objectionPanel(companyId) {
+  const box = el("div", {});
+  api(`/api/companies/${companyId}/objections`).then((v) => { if (v.active) box.replaceChildren(details(`Oposição declarada pela empresa — ${v.label}`, objectionBlock(v))); }).catch(() => {});
+  return box;
+}
+
 // Canais publicados no site oficial (src/company-channels.js): situação em uma etiqueta e, recolhido, cada canal com
 // finalidade, estado e fonte. Leitura incompleta nunca aparece como "sem contato".
 const CHANNEL_TAG = { purchasing: "tag ok", general: "tag ok", none_found: "tag warn", incomplete: "tag warn", not_researched: "tag" };

@@ -2,8 +2,9 @@
 // Devolve a lista de motivos que impedem o toque; vazia = liberado por estas regras.
 import { statement as s } from "./store.js";
 import { complianceStatus } from "./scores.js";
+import { objectionsFor, restrictionReasons } from "./objections.js";
 
-export async function restrictionsFor(env, tenant, { companyId, campaignId, commodity, emailHash, phoneHash }) {
+export async function restrictionsFor(env, tenant, { companyId, campaignId, commodity, emailHash, phoneHash, contactId = null }) {
   const reasons = [];
   // Lote de restrições e triagem de sanções são independentes: correm em paralelo (latência do D1 em produção).
   const compliance = companyId ? complianceStatus(env, tenant, companyId) : Promise.resolve(null);
@@ -28,6 +29,14 @@ export async function restrictionsFor(env, tenant, { companyId, campaignId, comm
   if (openclaw.results[0] && !openclaw.results[0].retired_in_openclaw) reasons.push("openclaw_active");
   if (emailHash && sup.results.length) reasons.push("suppressed");
   if (phoneHash && phoneSup.results.length) reasons.push("suppressed_phone");
+  // Oposição declarada pela empresa (2026-10-27): empresa inteira, pessoas citadas, pessoa ou canal, conforme o alcance.
+  if (companyId) {
+    const rows = await objectionsFor(env, tenant, companyId);
+    if (rows.length) {
+      const ct = contactId ? await s(env, "SELECT k.contact_kind,(SELECT name_hash FROM person_candidates pc WHERE pc.contact_id=k.id LIMIT 1) name_hash FROM contacts k WHERE k.tenant_id=? AND k.id=?", tenant, contactId).first() : null;
+      reasons.push(...restrictionReasons(rows, contactId || emailHash || phoneHash ? { kind: ct?.contact_kind ?? "person", personNameHash: ct?.name_hash ?? null, emailHash, phoneHash } : null));
+    }
+  }
   if (companyId) {
     const comp = await compliance;
     if (comp.status !== "clear") reasons.push(comp.status === "unavailable" ? "compliance_unavailable" : `compliance_${comp.status}`);

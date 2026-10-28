@@ -8,7 +8,8 @@
 //     informada) — trabalhar em compras não prova responsabilidade pela commodity;
 //   - contato profissional publicado junto da pessoa (e-mail com o nome dela; nunca o geral; nunca deduzido).
 // Cargo e explicações saem em português (com inglês e espanhol); o texto original fica só como fonte, não como rótulo.
-import { fetchPage } from "./site-verification.js";
+import { fetchPage, htmlText } from "./site-verification.js";
+import { detectObjections } from "./contact-objection.js";
 import { robotsAllows } from "./adapters/people.js";
 import { VOCAB } from "./commodity-vocab.js";
 
@@ -221,6 +222,8 @@ export async function readPeople(website, fetchImpl = fetch, { commodity = null,
     else people.set(k, { ...cur, email: cur.email ?? x.email ?? null, emailNote: cur.email ? cur.emailNote : x.emailNote ?? null, phone: cur.phone ?? x.phone ?? null, ...flags(cur, x) });
   }
   const textLen = pages.reduce((n, p) => n + (p.text ?? "").length, 0);
-  if (!people.size && textLen < 300 && /<script/i.test(home.html)) return { status: "js_required", note: "o site monta o conteúdo por JavaScript, que o Compass não executa: leitura incompleta", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [], requests };
-  return { status: people.size ? "ok" : "none_found", note: people.size ? null : "nenhuma pessoa com cargo publicado nas páginas lidas", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [...people.values()], requests };
+  // Oposição declarada (contato comercial ou uso dos dados) nas mesmas páginas, sem requisição nova.
+  const objections = pages.flatMap((p) => detectObjections(p.text ?? htmlText(p.html ?? ""), { url: p.url, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(p.html ?? "")?.[1] ?? null)?.toLowerCase() ?? null }));
+  if (!people.size && textLen < 300 && /<script/i.test(home.html)) return { status: "js_required", note: "o site monta o conteúdo por JavaScript, que o Compass não executa: leitura incompleta", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [], objections, requests };
+  return { status: people.size ? "ok" : "none_found", note: people.size ? null : "nenhuma pessoa com cargo publicado nas páginas lidas", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [...people.values()], objections, requests };
 }

@@ -6,6 +6,7 @@
 // src/restrictions.js); a nova relação só as informa, nunca as remove nem as contorna.
 import { statement as s } from "./store.js";
 import { normalizeName } from "./geo.js";
+import { standingObjectionText } from "./objections.js";
 
 const norm = (x) => String(x ?? "").trim().toLowerCase();
 
@@ -85,5 +86,6 @@ export async function standingRestrictions(env, tenant, companyId) {
   if (pauses.length) out.push("empresa pausada (vale para qualquer commodity)");
   const sup = (await s(env, "SELECT COUNT(*) n FROM contacts k JOIN suppression_entries se ON se.tenant_id=k.tenant_id AND se.identifier_hash=k.email_hash AND se.channel='email' WHERE k.tenant_id=? AND k.company_id=?", tenant, companyId).first())?.n ?? 0;
   if (sup) out.push(`${sup} contato(s) com e-mail suprimido (oposição ou descadastro; vale para qualquer commodity)`);
+  out.push(...(await standingObjectionText(env, tenant, companyId)));
   return out;
 }

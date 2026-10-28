@@ -11,7 +11,7 @@ import {
   WRITE_ROLES,
 } from "./http.js";
 import { getActor } from "./auth.js";
-import { statement as s, parameters, product, commit, auditStatement, now } from "./store.js";
+import { statement as s, parameters, product, commit, auditStatement, now, company as storeCompany } from "./store.js";
 import { complementCompany } from "./relations.js";
 import * as companies from "./companies.js";
 import * as operations from "./operations.js";
@@ -34,6 +34,7 @@ import * as tasks from "./tasks.js";
 import * as openclaw from "./openclaw.js";
 import * as channels from "./channels.js";
 import * as companyChannels from "./company-channels.js";
+import { objectionsView } from "./objections.js";
 import * as tradeList from "./trade-list.js";
 import * as officialIds from "./official-ids.js";
 import * as importers from "./importers.js";
@@ -408,6 +409,9 @@ async function route(request, env, rid, internalActor = null) {
   if (chn && method === "POST") return response(await people.addChannel(request, env, actor, rid, chn[1]), 201);
   // Canais publicados no site oficial (extração automática; src/company-channels.js).
   if (chn && method === "GET") return response(await companyChannels.getChannels(env, actor, chn[1]));
+  // Oposição declarada pela empresa (só leitura; src/objections.js).
+  const cob = path.match(/^\/api\/companies\/([^/]+)\/objections$/);
+  if (cob && method === "GET") return response(await (async () => { const c = await storeCompany(env, actor, cob[1]); return { companyId: c.id, ...(await objectionsView(env, actor.tenant_id, c.id)) }; })());
   const chr = path.match(/^\/api\/companies\/([^/]+)\/channels\/research$/);
   if (chr && method === "POST") return response(await companyChannels.researchCompany(request, env, actor, rid, chr[1]));
   if (path === "/api/channels/research-batch" && method === "POST") return response(await companyChannels.researchBatch(request, env, actor, rid));
