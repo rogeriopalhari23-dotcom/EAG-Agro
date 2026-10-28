@@ -64,3 +64,5 @@ Não usei `npm audit fix --force`, não suprimi avisos e não troquei componente
   - na ponte, comparar o destinatário do envelope com o endereço aprovado antes de enviar.
 
   Isso mexe em regra de cadastro e de envio, então fica para decisão.
+
+  **Atualização (28/10):** autorizada e implementada localmente; ver `DESTINATARIO-APROVADO-20261028.md`.

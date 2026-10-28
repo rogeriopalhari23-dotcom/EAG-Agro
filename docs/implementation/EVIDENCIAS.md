@@ -4337,3 +4337,23 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Proposta pendente:** restringir o e-mail do cadastro manual e conferir o envelope contra o endereço aprovado.
 - **Detalhe:** `revisao-2026-10-22/TRIAGEM-NPM-AUDIT-20261028.md`.
 - Nenhuma publicação, produção, consulta comercial, Brave, exploração contínua ou contato.
+
+## 2026-10-28 — Endereço único e destinatário aprovado (local)
+
+- **Comportamento:**
+  - o comentário aninhado (aviso do Nodemailer) não se reproduz na 10.1.4;
+  - CRLF e NUL no campo "para" ainda geram um único destinatário diferente do pedido;
+  - a ponte só conferia "um destinatário";
+  - o pré-envio não conferia o endereço atual contra a versão aprovada.
+- **Correção:**
+  - regra única de endereço (`src/email-address.js`, cópia em `bridge/src/address.js`) nos cadastros de contato, pessoa e canal, no aceite, na importação do OpenClaw e no parâmetro da cópia;
+  - registro antigo fora da regra é bloqueado com o motivo, sem reescrita;
+  - o pré-envio e a aprovação conferem o HMAC do endereço contra o destinatário do retrato aprovado e contra a outbox (`recipient_not_approved`, `recipient_changed`);
+  - a ponte 0.3.0 confere formato, envelope, `To`, ausência de `Cc`/`Bcc` e reservas anteriores do passo (etiqueta HMAC no diário).
+- **Contrato Worker × ponte:** sem mudança.
+- **Testes:**
+  - `bridge/test/destinatario.test.mjs` (9) e `tests/endereco-email.test.mjs` (3);
+  - SMTP falso sem chamada nos casos recusados;
+  - contraprova: sem a conferência do Worker, 2 falham; sem a da ponte, 1 falha.
+- **Detalhe:** `revisao-2026-10-22/DESTINATARIO-APROVADO-20261028.md`.
+- Nenhuma publicação, atualização da ponte em uso, SMTP real, contato ou produção.
