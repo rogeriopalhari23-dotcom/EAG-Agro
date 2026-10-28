@@ -5,7 +5,7 @@ import { internationalGate } from "./selections.js";
 import { generateSequenceEn, commodityDisplayEn, TEMPLATES_EN_VERSION, GAP_NOTE } from "./templates/prospeccao-vendas-en.js";
 import { bodyJson, fail, str, oneOf, requireRole, WRITE_ROLES, APPROVER_ROLES } from "./http.js";
 import { statement as s, commit, auditStatement, now, parameters, product } from "./store.js";
-import { encryptPii, decryptPii } from "./crypto.js";
+import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { isSuppressed } from "./operations.js";
 import { canHaveFicha, contactTargetFlag } from "./profiles.js";
 import { generateSequence, commodityDisplay, SKILL_SHA256, TEMPLATES_VERSION, GENERATOR_VERSION } from "./templates/prospeccao-vendas.js";
@@ -18,6 +18,7 @@ import { complianceStatus } from "./scores.js";
 import { manualTaskStatements, recipientPhone, phoneSuppressed } from "./tasks.js";
 import { copyConfig, copiesFor } from "./internal-copy.js";
 import { localDate } from "./timezone.js";
+import { mailboxProblem, mailboxMessage } from "./email-address.js";
 import { emailT11Cleared, internalTestException } from "./compliance.js";
 import { objectionsFor, restrictionReasons, REASON_LABEL, NEXT_ACTION, contactSubject } from "./objections.js";
 
@@ -338,6 +339,11 @@ export async function approve(request, env, actor, rid, id) {
     if (!ch || ch.state === "planned") fail(409, "channel_not_ready", "Canal de e-mail ainda planejado: libere o teste interno antes (R26.2).");
     // Trava T11 (2026-10-09): validação vigente do e-mail automático do país; só teste interno reconhecido fica de fora.
     const to = await decryptPii((await s(env, "SELECT email_encrypted FROM contacts WHERE id=?", contactId).first())?.email_encrypted, env);
+    // Só um único endereço no formato de envio, e o mesmo da versão gerada (hash no retrato da versão).
+    if (to && mailboxProblem(to)) fail(409, "email_address_unsupported", mailboxMessage(mailboxProblem(to)), { problem: mailboxProblem(to) });
+    const listed = (snap.recipients ?? []).find((r) => r.contactId === contactId);
+    if (!to || !listed?.emailHash || listed.emailHash !== (await identifierHash(env, actor.tenant_id, "email", to)))
+      fail(409, "recipient_changed", "O e-mail do destinatário difere do registrado nesta versão: gere nova versão.");
     const co = await s(env, "SELECT country_code FROM companies WHERE id=?", f.company_id).first();
     if (!internalTestException(env, ch.state, to) && !(await emailT11Cleared(env, actor.tenant_id, co?.country_code)))
       fail(409, "t11_pending", `Validação T11 do e-mail automático (${String(co?.country_code || "?").toLowerCase()}_email_automatic) ausente ou revogada: o registro é do Administrador, com evidências.`);

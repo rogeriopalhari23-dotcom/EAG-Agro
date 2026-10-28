@@ -1,4 +1,5 @@
 import { fail } from "./http.js";
+import { mailboxProblem, MAILBOX_PROBLEMS } from "./email-address.js";
 
 // Registro tipado dos parâmetros editáveis (R7.1). Nenhum valor padrão mora aqui:
 // parâmetro sem vigência aprovada continua ausente e a funcionalidade que depende dele bloqueia (R7.1.1).
@@ -140,7 +141,7 @@ export function validateParameter(key, scope, value, current = {}) {
         fail(422, "invalid_parameter_value", 'Informe {"enabled":true,"address":"…@…","contractRef":"cláusula do contrato"} ou {"enabled":false}.');
       if (!value.enabled) return { enabled: false };
       const address = String(value.address ?? "").trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || address.length > 200) fail(422, "invalid_parameter_value", "Endereço da cópia inválido.");
+      if (mailboxProblem(address) || address.length > 200) fail(422, "invalid_parameter_value", `Endereço da cópia inválido${mailboxProblem(address) ? `: ${MAILBOX_PROBLEMS[mailboxProblem(address)]}` : ""}.`);
       const contractRef = String(value.contractRef ?? "").trim();
       if (contractRef.length < 10 || contractRef.length > 300) fail(422, "evidence_required", "Informe a referência do contrato que exige a cópia (10 a 300 caracteres).");
       return { enabled: true, address, contractRef };

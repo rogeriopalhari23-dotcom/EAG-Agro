@@ -11,7 +11,7 @@ import { smtpClient, imapClient } from "./mail.js";
 import { openJournal } from "./journal.js";
 import { runCycle } from "./cycle.js";
 
-const VERSION = "eag-mail-bridge/0.2.1"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado
+const VERSION = "eag-mail-bridge/0.3.0"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado; 0.3.0 (2026-10-28): destinatário efetivo conferido contra o entregue (formato, envelope, To, sem Cc/Bcc) e contra reservas anteriores do passo no diário
 const env = process.env;
 function secret(name) {
   if (env.CREDENTIALS_DIRECTORY) {
@@ -64,7 +64,7 @@ const deps = {
   }),
   smtp: smtpClient({ host: cfg.smtpHost, port: cfg.smtpPort, user: cfg.mailboxUser, pass }),
   imap: imapClient({ host: cfg.imapHost, port: cfg.imapPort, user: cfg.mailboxUser, pass }),
-  log, version: VERSION, copyAllow: cfg.copyAllow,
+  log, version: VERSION, copyAllow: cfg.copyAllow, recipientKey: secret("BRIDGE_HMAC_KEY"),
   // Teste interno: BRIDGE_FAULT=before_smtp|after_smtp|before_copy_smtp|after_copy_smtp encerra o processo nesse ponto;
   // imap_down simula a caixa fora do ar.
   fault: (point) => {

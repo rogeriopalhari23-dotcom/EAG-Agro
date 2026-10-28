@@ -367,6 +367,7 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
 import { assistedLinks } from "./people-search.js";
 import { latestAuthoritySql } from "./contact-authority.js";
 import { assertOriginalPage } from "./web-discovery.js";
+import { mailboxProblem, mailboxMessage } from "./email-address.js";
 export { assistedLinks } from "./people-search.js";
 
 const STATE_LABEL = { to_validate: "contato de compras a validar", accepted: "contato aceito (cargo a verificar)", dismissed: "descartado" };
@@ -505,6 +506,8 @@ export async function acceptPerson(request, env, actor, rid, companyId, pid) {
   const i = await bodyJson(request);
   const role = oneOf(i.prospectRole ?? r.role_suggestion, ["decision_maker", "influencer", "provisional_decision_maker", "other"], "papel na prospecção");
   const email = r.email_scope === "personal" ? await decryptPii(r.email_encrypted, env) : null;
+  // E-mail da pessoa fora do formato de envio: o aceite não copia nem corrige; a pessoa fica para decisão com o motivo.
+  if (email && mailboxProblem(email)) fail(422, "invalid_email", mailboxMessage(mailboxProblem(email)), { problem: mailboxProblem(email) });
   // Produto por que a pessoa responde (opcional): o papel vale só para ele, nunca para outra commodity.
   const p = await productFor(env, actor.tenant_id, i.productId);
   const cid = crypto.randomUUID();
@@ -558,7 +561,7 @@ export async function addPerson(request, env, actor, rid, companyId) {
   }
   const email = str(i.email, "e-mail", 320, true);
   const emailSource = email ? url(i.emailSourceUrl) : null;
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(422, "invalid_email", "E-mail inválido.");
+  if (email && mailboxProblem(email)) fail(422, "invalid_email", mailboxMessage(mailboxProblem(email)), { problem: mailboxProblem(email) });
   // Sem inferência pelo padrão do domínio: o e-mail precisa estar publicado numa fonte (URL).
   if (email && !emailSource) fail(422, "email_source_required", "Informe onde o e-mail está publicado; e-mail deduzido do padrão do domínio não é aceito.");
   const phone = str(i.phone, "telefone", 50, true);
@@ -610,7 +613,7 @@ export async function addChannel(request, env, actor, rid, companyId) {
   await assertDataUseAllowed(env, actor.tenant_id, c.id, "company");
   const i = await bodyJson(request);
   const email = str(i.email, "e-mail", 320);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(422, "invalid_email", "E-mail inválido.");
+  if (mailboxProblem(email)) fail(422, "invalid_email", mailboxMessage(mailboxProblem(email)), { problem: mailboxProblem(email) });
   const sourceUrl = url(i.sourceUrl);
   if (!sourceUrl) fail(422, "source_required", "Informe a URL onde o canal está publicado.");
   const kind = oneOf(i.sourceKind ?? "company_site", ["company_site", "directory"], "tipo de fonte");

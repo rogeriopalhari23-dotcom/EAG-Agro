@@ -4,6 +4,7 @@
 import { bodyJson, fail, str, oneOf, requireRole } from "./http.js";
 import { statement as s, commit, auditStatement, now, company } from "./store.js";
 import { identifierHash, encryptPii } from "./crypto.js";
+import { mailboxProblem, mailboxMessage } from "./email-address.js";
 
 const ADMIN = new Set(["admin"]);
 const STATUSES = ["ativo", "pausado", "respondeu", "descadastrado"];
@@ -102,7 +103,10 @@ export async function importContacts(request, env, actor, rid, id) {
       const elsewhere = await s(env, "SELECT company_id FROM contacts WHERE tenant_id=? AND email_hash=? AND company_id<>? LIMIT 1", actor.tenant_id, hash, co.id).first();
       if (elsewhere) imp.conflicts.push({ line, issue: "email_em_outra_empresa", companyId: co.id, otherCompanyId: elsewhere.company_id });
       const exists = await s(env, "SELECT id FROM contacts WHERE tenant_id=? AND company_id=? AND email_hash=?", actor.tenant_id, co.id, hash).first();
-      if (!exists) {
+      // Endereço fora do formato de envio: não vira contato; fica como conflito da importação, sem correção automática.
+      const problem = mailboxProblem(email);
+      if (!exists && problem) imp.conflicts.push({ line, issue: "email_formato_nao_suportado", problem, companyId: co.id });
+      else if (!exists) {
         await s(env, "INSERT INTO contacts(id,tenant_id,company_id,full_name_encrypted,email_encrypted,source_label,created_by,prospect_role,email_hash,email_validation) VALUES (?,?,?,?,?,'OpenClaw',?,'other',?,'pending')",
           crypto.randomUUID(), actor.tenant_id, co.id, await encryptPii(raw.contactName || null, env), await encryptPii(email, env), actor.id, hash).run();
         imp.counts.contacts++;

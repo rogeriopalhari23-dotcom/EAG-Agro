@@ -11,6 +11,7 @@ import { decryptPii } from "./crypto.js";
 import { approvedMessage } from "./sending.js";
 import { unsubUrl } from "./unsub-token.js";
 import { redactAddresses } from "./erasure.js";
+import { mailboxProblem } from "./email-address.js";
 
 export const COPY_LEASE_MS = 5 * 60000;
 export const COPY_MAX_TEMP_ATTEMPTS = 3;
@@ -19,7 +20,9 @@ const OUTCOMES = new Set(["accepted", "temporary", "permanent", "indeterminate"]
 
 export function copyConfig(params) {
   const v = params["email_copy_to:email"];
-  return v?.enabled === true && v.address ? { enabled: true, address: v.address, contractRef: v.contractRef } : { enabled: false };
+  if (!(v?.enabled === true && v.address)) return { enabled: false };
+  // Endereço gravado antes da regra de endereço único e fora dela: a cópia continua exigida e nada é reservado.
+  return { enabled: true, address: v.address, contractRef: v.contractRef, ...(mailboxProblem(v.address) ? { invalid: mailboxProblem(v.address) } : {}) };
 }
 
 export const copyMessageId = (env, outboxId) => `<copia-${outboxId}@${String(env.MAILBOX_USER || "eagagro.com").split("@").pop()}>`;
@@ -78,6 +81,7 @@ export async function claimCopy(env, tenant, at = now()) {
   ).first();
   if (!row) return { reason: "nothing_due" };
   if (!cfg.enabled) return { reason: "copy_disabled" };
+  if (cfg.invalid) return { reason: "copy_address_unsupported" };
   if (cfg.address !== row.to_address) return { reason: "copy_address_changed" };
   const outbox = await s(env, "SELECT * FROM send_outbox WHERE id=?", row.outbox_id).first();
   if (outbox?.status !== "accepted") return { reason: "step_not_accepted" };

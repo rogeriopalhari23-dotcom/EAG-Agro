@@ -3,9 +3,28 @@
 // A ponte não decide elegibilidade: o Compass decide no claim.
 // Regra de ouro: nunca enviar de novo um passo que possa ter saído. Dúvida vira "indeterminado" para Rogério.
 // A cópia interna segue a mesma regra e nunca interfere no passo do prospect.
+import { createHmac } from "node:crypto";
 import { buildRaw, messageHash } from "./mail.js";
+import { mailboxProblem, sameMailbox } from "./address.js";
 
-const oneRecipient = (envelope) => Array.isArray(envelope?.to) && envelope.to.length === 1;
+// Destinatário efetivo = destinatário entregue pelo Compass (que já o conferiu contra a versão aprovada): endereço único
+// no formato de envio; envelope com exatamente esse endereço; cabeçalho To só com ele; nenhum Cc, Bcc ou outro
+// cabeçalho de destinatário; remetente do envelope igual ao da mensagem. Devolve null ou o motivo.
+const RECIPIENT_HEADERS = /^(cc|bcc|resent-to|resent-cc|resent-bcc|apparently-to|delivered-to|x-original-to):/im;
+export function recipientProblem(expected, from, raw, envelope) {
+  const p = mailboxProblem(expected);
+  if (p) return `endereço fora do formato de envio (${p})`;
+  if (!Array.isArray(envelope?.to) || envelope.to.length !== 1) return "envelope com destinatários diferentes de um";
+  if (!sameMailbox(envelope.to[0], expected)) return "destinatário do envelope difere do destinatário aprovado";
+  if (from && !sameMailbox(envelope.from, from)) return "remetente do envelope difere do remetente da mensagem";
+  const head = raw.toString("utf8").split(/\r?\n\r?\n/)[0].replace(/\r?\n[ \t]+/g, " ");
+  const to = head.match(/^To: (.*)$/im)?.[1]?.trim();
+  if (!to || !sameMailbox(to, expected)) return "cabeçalho To difere do destinatário aprovado";
+  if (RECIPIENT_HEADERS.test(head)) return "cabeçalho com destinatário adicional";
+  return null;
+}
+// Etiqueta do destinatário no diário: HMAC com a chave da ponte (o diário nunca guarda o endereço).
+const recipientTag = (key, address) => (key ? createHmac("sha256", Buffer.from(key, "base64")).update(String(address).toLowerCase()).digest("hex") : null);
 
 export async function recover({ compass, imap, journal, log }) {
   for (const j of journal.pending()) {
@@ -85,11 +104,21 @@ export async function readReplies({ compass, imap, log, version, fault }) {
   }
 }
 
-export async function sendOne({ compass, smtp, imap, journal, log, fault, copyAllow = [] }) {
+export async function sendOne({ compass, smtp, imap, journal, log, fault, copyAllow = [], recipientKey = null }) {
   // A lista local da cópia vai no pedido: com cópia exigida e endereço fora da lista, o Compass não reserva nada.
   const { message: m, reason } = await compass.call("/api/bridge/claim", { copyAllow });
   if (!m) return { sent: false, reason };
-  journal.claimed(m);
+  const tag = recipientTag(recipientKey, m.to);
+  journal.claimed(m, tag);
+  const notSent = async (why, code) => {
+    journal.notSent(m, `${why}; não enviado`);
+    await compass.call("/api/bridge/result", { outboxId: m.outboxId, leaseToken: m.leaseToken, outcome: "indeterminate", evidence: `${why}; não enviado` });
+    journal.reported(m);
+    log("recipient_refused", { outboxId: m.outboxId, reason: code });
+    return { sent: false, reason: code };
+  };
+  // Nova reserva do mesmo passo com outro destinatário (retomada ou retentativa): nunca segue para o endereço novo.
+  if (tag && journal.priorRecipients(m).some((x) => x !== tag)) return notSent("destinatário difere do registrado em reserva anterior deste passo", "recipient_changed");
   // Conferência local: o que vai sair é o que Rogério aprovou (mesmo hash do congelamento da ficha).
   if (messageHash(m.subject, m.text, m.html) !== m.sha256) {
     journal.notSent(m, "hash local diferente do aprovado; não enviado");
@@ -104,13 +133,11 @@ export async function sendOne({ compass, smtp, imap, journal, log, fault, copyAl
     journal.reported(m);
     return { sent: false, reason: "already_accepted" };
   }
+  // Endereço fora do formato nem chega ao montador da mensagem.
+  if (mailboxProblem(m.to)) return notSent(`endereço fora do formato de envio (${mailboxProblem(m.to)})`, "envelope_invalid");
   const { raw, envelope } = await buildRaw(m);
-  if (!oneRecipient(envelope)) {
-    journal.notSent(m, "envelope com destinatários diferentes de um; não enviado");
-    await compass.call("/api/bridge/result", { outboxId: m.outboxId, leaseToken: m.leaseToken, outcome: "indeterminate", evidence: "envelope com destinatários diferentes de um; não enviado" });
-    journal.reported(m);
-    return { sent: false, reason: "envelope_invalid" };
-  }
+  const problem = recipientProblem(m.to, m.from?.address, raw, envelope);
+  if (problem) return notSent(problem, "envelope_invalid");
   fault?.("before_smtp");
   journal.smtpStarted(m);
   const r = await smtp.send(raw, envelope);
@@ -126,11 +153,12 @@ export async function sendOne({ compass, smtp, imap, journal, log, fault, copyAl
 }
 
 // Cópia interna D5-a: mensagem separada, ao endereço da lista local, só de passo já aceito (o Compass só entrega assim).
-export async function sendCopyOne({ compass, smtp, imap, journal, log, fault, copyAllow = [] }) {
+export async function sendCopyOne({ compass, smtp, imap, journal, log, fault, copyAllow = [], recipientKey = null }) {
   if (!copyAllow.length) return { copied: false, reason: "copy_not_configured_locally" };
   const { copy: c, reason } = await compass.call("/api/bridge/copy-claim", { copyAllow });
   if (!c) return { copied: false, reason };
-  journal.copy.claimed(c);
+  const tag = recipientTag(recipientKey, c.to);
+  journal.copy.claimed(c, tag);
   const report = async (outcome, evidence) => {
     await compass.call("/api/bridge/copy-result", { outboxId: c.outboxId, leaseToken: c.leaseToken, outcome, evidence });
     journal.copy.reported(c);
@@ -141,13 +169,18 @@ export async function sendCopyOne({ compass, smtp, imap, journal, log, fault, co
     await report("permanent", "destinatário da cópia fora da lista local da ponte; não enviada");
     return { copied: false, reason: "copy_target_not_allowed" };
   }
+  if (mailboxProblem(c.to) || (tag && journal.copy.priorRecipients(c).some((x) => x !== tag))) {
+    journal.copy.notSent(c, "destinatário da cópia fora do formato ou diferente da reserva anterior; não enviada");
+    await report("indeterminate", "destinatário da cópia fora do formato ou diferente da reserva anterior; não enviada");
+    return { copied: false, reason: "copy_invalid" };
+  }
   if (journal.copy.alreadyAccepted(c.outboxId)) {
     journal.copy.notSent(c, "cópia já aceita pelo SMTP em lease anterior");
     await report("accepted", "já aceita antes (diário da ponte)");
     return { copied: false, reason: "already_accepted" };
   }
   const { raw, envelope } = await buildRaw({ from: c.from, to: c.to, replyTo: c.replyTo, subject: c.subject, text: c.text, html: c.html, messageId: c.messageId, headers: { "X-EAG-Copy-Of": c.copyOf } });
-  if (!oneRecipient(envelope) || /List-Unsubscribe/i.test(raw.toString("utf8").split(/\r?\n\r?\n/)[0])) {
+  if (recipientProblem(c.to, c.from?.address, raw, envelope) || /List-Unsubscribe/i.test(raw.toString("utf8").split(/\r?\n\r?\n/)[0])) {
     journal.copy.notSent(c, "cópia com envelope inválido ou cabeçalho de descadastro; não enviada");
     await report("indeterminate", "cópia com envelope inválido ou cabeçalho de descadastro; não enviada");
     return { copied: false, reason: "copy_invalid" };

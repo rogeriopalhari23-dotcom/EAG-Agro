@@ -32,6 +32,7 @@ import { invalidationStatements } from "./fichas.js";
 import { validateFields, completeness } from "./demand.js";
 import { opportunityStage } from "./opportunity-stage.js";
 import { complianceStatus } from "./scores.js";
+import { mailboxProblem, mailboxMessage } from "./email-address.js";
 export async function listCompanies(request, env, actor) {
   const { limit, offset } = page(request),
     p = new URL(request.url).searchParams,
@@ -393,8 +394,7 @@ export async function addContact(request, env, actor, rid, id) {
     str(i.phone, "telefone", 50, true),
     url(i.linkedinUrl),
   ];
-  if (values[2] && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values[2]))
-    fail(422, "invalid_email", "E-mail inválido.");
+  if (values[2] && mailboxProblem(values[2])) fail(422, "invalid_email", mailboxMessage(mailboxProblem(values[2])), { problem: mailboxProblem(values[2]) });
   const role = oneOf(i.prospectRole ?? "other", ["decision_maker", "influencer", "provisional_decision_maker", "other"], "papel na prospecção");
   // Fuso confirmado do destinatário (regra de horário de 2026-09-25): opcional no cadastro; sem ele o envio espera.
   const timezone = typeof i.timezone === "string" && i.timezone.trim() ? i.timezone.trim() : null; // vazio = pendente

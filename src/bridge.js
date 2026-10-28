@@ -106,6 +106,7 @@ export async function handleBridge(request, env, path, rid) {
     // (falha fechada: nenhum passo sai sem a cópia exigida pelo contrato).
     const copyCfg = copyConfig(await parameters(env, tenant));
     if (copyCfg.enabled && !allowedLocally(input.copyAllow, copyCfg.address)) return response({ message: null, reason: "copy_target_not_allowed" });
+    if (copyCfg.invalid) return response({ message: null, reason: "copy_address_unsupported" });
     const next = await reserveForBridge(env, tenant, at);
     if (next.reason) return response({ message: null, reason: next.reason });
     await auditStatement(env, actor, rid, "bridge.claimed", "send_outbox", next.row.id, { leaseToken: next.token }).run();

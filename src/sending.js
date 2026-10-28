@@ -3,7 +3,8 @@
 // rampa e intervalo compartilhados; indeterminado nunca é reenviado sem resolução humana registrada.
 import { fail, requireRole, str, bodyJson, oneOf } from "./http.js";
 import { statement as s, parameters, now, commit, auditStatement } from "./store.js";
-import { decryptPii } from "./crypto.js";
+import { decryptPii, identifierHash } from "./crypto.js";
+import { mailboxProblem } from "./email-address.js";
 import { messageHash } from "./fichas.js";
 import { restrictionsFor } from "./restrictions.js";
 import { erasuresConsistent, redactAddresses } from "./erasure.js";
@@ -61,6 +62,18 @@ async function releaseWaiting(env, tenant, at) {
   ).run();
 }
 
+// Destinatário da versão aprovada: o retrato da versão (cifrado, com hash próprio) lista os destinatários com o hash do
+// e-mail no momento da geração. O endereço atual vale só se o hash coincidir com esse e com o da outbox.
+export async function approvedRecipient(env, row, versionId, email) {
+  const v = await s(env, "SELECT snapshot_enc FROM ficha_versions WHERE id=?", versionId).first();
+  if (!v?.snapshot_enc) return false;
+  const snap = JSON.parse(await decryptPii(v.snapshot_enc, env));
+  const r = (snap.recipients ?? []).find((x) => x.contactId === row.contact_id);
+  if (!r?.emailHash) return false;
+  const h = await identifierHash(env, row.tenant_id, "email", email);
+  return h === r.emailHash && h === row.email_hash;
+}
+
 // Itens do R19.2 por passo. Devolve { ok } ou { skip: motivo } (volta depois) ou { cancel/block: motivo } (definitivo).
 export async function preSendCheck(env, row, ctx) {
   const reasons = await restrictionsFor(env, row.tenant_id, {
@@ -98,6 +111,13 @@ export async function preSendCheck(env, row, ctx) {
   }
   const email = await decryptPii(contact.email_encrypted, env);
   if (!email) return { block: "email_missing" };
+  // Um único endereço no formato de envio. Registro antigo fora dele fica bloqueado com o motivo: nada é corrigido nem
+  // reescrito; o caminho é cadastrar o endereço publicado e aprovar de novo.
+  const problem = mailboxProblem(email);
+  if (problem) return { block: `email_address_unsupported:${problem}` };
+  // Destinatário aprovado: o endereço que vai ao transporte tem de ser o da versão aprovada (hash no retrato imutável da
+  // versão) e o da linha da outbox. Divergência para antes do transporte, sem tentar outro endereço.
+  if (!(await approvedRecipient(env, row, approval.version_id, email))) return { block: "recipient_not_approved" };
   const channel = await s(env, "SELECT state FROM channels WHERE tenant_id=? AND channel='email'", row.tenant_id).first(); // 10
   if (!channel || channel.state === "planned") return { skip: "channel_not_enabled" };
   if (channel.state === "internal_test") {
