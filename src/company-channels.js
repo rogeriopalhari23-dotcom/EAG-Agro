@@ -135,6 +135,8 @@ export async function researchBatch(request, env, actor, rid, deps = {}) {
     if (c && !c.website) await commit(env, [s(env, "UPDATE companies SET website=?,updated_at=? WHERE id=? AND website IS NULL", site, at, id), auditStatement(env, actor, rid, "company.website_set", "company", id, { website: site, basis })]);
   }
   ids = [...new Set(ids)];
+  // Sem transporte seguro: nenhuma leitura possível; encerra na hora, como pendência técnica (sem rodadas repetidas).
+  if (ids.length && !siteTransport(env, deps)) return { researched: 0, remaining: 0, pending: NO_SITE_TRANSPORT, pendingCompanies: ids.length, results: [], byStatus: {} };
   const todo = [];
   for (const id of ids) {
     const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();

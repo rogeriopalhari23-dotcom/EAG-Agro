@@ -24,6 +24,13 @@ import { siteTransport, hostOf, withScheme, transportCapability, reusableCapabil
 const SITE_SOURCES = new Set(["impressum", "company_site"]);
 const NOTHING_READ = new Set(["skipped", "shared_site", "invalid_site"]);
 const siteSourceReusable = (x, current) => NOTHING_READ.has(x.status) || (x.status !== NO_SITE_TRANSPORT_STATUS && reusableCapability(x.capability, current));
+// Releitura de site só com condição concreta: há transporte seguro AGORA e a fonte de site falta ou não é reaproveitável.
+// Sem transporte, nada melhor é possível: a pesquisa segue o prazo das fontes que responderam (sem repetir a cada lote).
+export function siteReadDue(prevSources, website, current, kind = "company_site") {
+  if (!current || !website) return false;
+  const has = prevSources.some((x) => x.kind === kind);
+  return (kind === "company_site" && !has) || prevSources.some((x) => x.kind === kind && !siteSourceReusable(x, current));
+}
 import { commodityList } from "./catalog-names.js";
 import { recordObjections, objectionsFor, dataUseBlocked, restrictionReasons, REASON_LABEL } from "./objections.js";
 
@@ -188,9 +195,8 @@ async function research(env, actor, rid, c, deps) {
   // Pesquisa válida: reaproveitada. Exceções: a leitura do site oficial (nova em 2026-10-27) ainda não feita, e fonte de
   // site sem capacidade reaproveitável (lida pelo fetch comum, sem transporte seguro ou por outro transporte): lida de novo.
   const current = transportCapability(siteTransport(env, deps));
-  const stale = (kind) => prevSources.some((x) => x.kind === kind && !siteSourceReusable(x, current));
-  const siteMissing = !!c.website && (!prevSources.some((x) => x.kind === "company_site") || stale("company_site"));
-  const fresh = !!(prev && prev.refresh_after > at && !stale("impressum"));
+  const siteMissing = siteReadDue(prevSources, c.website, current);
+  const fresh = !!(prev && prev.refresh_after > at && !siteReadDue(prevSources, c.website, current, "impressum"));
   if (fresh && !siteMissing) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: prevSources, added: 0 };
   const siteOnly = fresh && siteMissing;
   const adh = await adherence(env, actor.tenant_id, c.id);
@@ -308,8 +314,9 @@ async function research(env, actor, rid, c, deps) {
   const requests = found.reduce((n, x) => n + (x.requests ?? 0), 0);
   // Prazo da fonte mais curta que respondeu; sem fonte útil, tenta de novo em 30 dias.
   const okDays = found.filter((x) => ["ok", "not_found"].includes(x.status)).map((x) => PEOPLE_REFRESH_DAYS[x.kind]);
-  // Fonte de site sem transporte seguro: pendência técnica; a pesquisa fica vencida para ser refeita quando houver transporte.
-  const days = found.some((x) => x.status === NO_SITE_TRANSPORT_STATUS) ? 0 : okDays.length ? Math.min(...okDays) : 30;
+  // Fonte de site sem transporte seguro fica como pendência técnica na fonte; o prazo é o das fontes que responderam. A
+  // releitura do site acontece quando houver transporte (siteReadDue), não a cada lote.
+  const days = okDays.length ? Math.min(...okDays) : 30;
   stmts.push(
     s(
       env,
@@ -373,13 +380,14 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
   const limit = Math.min(Math.max(Number(i.limit) || BATCH, 1), 10);
   const at = deps.now ?? now();
   const ids = [...new Set((Array.isArray(i.companyIds) ? i.companyIds : []).map(String))].slice(0, 500);
+  const current = transportCapability(siteTransport(env, deps));
   const due = [];
   for (const id of ids) {
     const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
     if (!c) continue;
     const pr = await s(env, "SELECT refresh_after,sources_json FROM people_research WHERE company_id=?", id).first();
-    const siteMissing = !!c.website && !(pr ? JSON.parse(pr.sources_json) : []).some((x) => x.kind === "company_site");
-    if (pr && pr.refresh_after > at && !siteMissing) continue;
+    const prevSources = pr ? JSON.parse(pr.sources_json) : [];
+    if (pr && pr.refresh_after > at && !siteReadDue(prevSources, c.website, current) && !siteReadDue(prevSources, c.website, current, "impressum")) continue;
     if (!(await adherence(env, actor.tenant_id, id)).ok) continue;
     due.push(c);
   }
@@ -391,7 +399,10 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
       results.push({ companyId: c.id, error: e.message });
     }
   }
-  return { researched: results.length, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
+  // Contagem honesta: pesquisada, com falha, ignorada (sem aderência ou oposição) e com fonte de site pendente.
+  const failed = results.filter((r) => r.error).length, skipped = results.filter((r) => r.skipped).length;
+  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => x.status === NO_SITE_TRANSPORT_STATUS)).length;
+  return { researched: results.length - failed - skipped, failed, skipped, sitePending, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
 }
 
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.

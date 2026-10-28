@@ -563,11 +563,15 @@ async function peopleStep(ctx, { searchId = null, companyIds = [] }) {
   }
   st.researched += r.data.researched ?? 0;
   st.added += r.data.added ?? 0;
+  st.failed = (st.failed ?? 0) + (r.data.failed ?? 0);
+  st.sitePending = (st.sitePending ?? 0) + (r.data.sitePending ?? 0);
   if (r.data.remaining && st.rounds < PEOPLE_ROUNDS_MAX) return { waitFor: "people", waitMs: 5_000 };
   if (!st.searchDone) { st.searchDone = true; if (!st.listDone) return { waitFor: "people", waitMs: 1_000 }; }
   else st.listDone = true;
   st.done = true;
-  ctx.log("evidence", "ok", `Responsáveis por compras (site oficial, aviso legal obrigatório e quadro societário, lidos pelo Compass): ${st.researched} empresa(s) pesquisada(s), ${st.added} pessoa(s) nova(s) para conferência. Pessoa encontrada não é contato pronto: função de compras, alcance da commodity e autoridade ficam com o estado de cada evidência. LinkedIn e busca web só por pesquisa assistida.`);
+  noteSiteGap(ctx, "people", st.sitePending ?? 0);
+  const gaps = [st.failed ? `${st.failed} com falha de fonte (nova tentativa na próxima pesquisa)` : null, st.sitePending ? `${st.sitePending} sem leitura do site e do aviso legal (pendência técnica: leitura de site indisponível neste ambiente)` : null].filter(Boolean);
+  ctx.log("evidence", gaps.length ? "partial" : "ok", `Responsáveis por compras (site oficial, aviso legal obrigatório e quadro societário, lidos pelo Compass): ${st.researched} empresa(s) pesquisada(s)${gaps.length ? ` — ${gaps.join("; ")}` : ""}, ${st.added} pessoa(s) nova(s) para conferência. Pessoa encontrada não é contato pronto: função de compras, alcance da commodity e autoridade ficam com o estado de cada evidência. LinkedIn e busca web só por pesquisa assistida.`);
   return { outcome: "done" };
 }
 
@@ -584,6 +588,12 @@ async function channelsStep(ctx, scope) {
     ctx.log("evidence", "pending", `Canais publicados: ${errText(r)}. Fica como pendência por empresa.`);
     return { outcome: "pending" };
   }
+  if (r.data.pending) {
+    st.done = true;
+    noteSiteGap(ctx, "channels", r.data.pendingCompanies ?? 0);
+    ctx.log("evidence", "pending", `Canais publicados: ${r.data.pending}. ${r.data.pendingCompanies ?? 0} empresa(s) sem leitura de canais; nada foi lido nem marcado como sem canal.`);
+    return { outcome: "pending" };
+  }
   st.researched += r.data.researched ?? 0;
   for (const [k, n] of Object.entries(r.data.byStatus ?? {})) st.byStatus[k] = (st.byStatus[k] ?? 0) + n;
   if (r.data.remaining && st.rounds < CHANNEL_ROUNDS_MAX) return { waitFor: "channels", waitMs: 5_000 };
@@ -591,6 +601,20 @@ async function channelsStep(ctx, scope) {
   const b = st.byStatus, incomplete = ["unavailable", "blocked", "blocked_by_robots", "js_required", "redirect_other_domain"].reduce((n, k) => n + (b[k] ?? 0), 0);
   ctx.log("evidence", incomplete || b.shared_site ? "partial" : "ok", `Canais publicados no site oficial: ${st.researched} empresa(s) lida(s) agora — ${b.ok ?? 0} com canal, ${b.none_found ?? 0} sem canal nas páginas lidas, ${incomplete} com leitura incompleta (pendência), ${b.shared_site ?? 0} com site compartilhado (revisão), ${(b.no_site ?? 0) + (b.invalid_site ?? 0)} sem site oficial. Canal publicado não é validado para envio nem identifica o decisor.`);
   return { outcome: incomplete ? "partial" : "done" };
+}
+
+// ---------------------------------------------------------------- pendência técnica (leitura de sites)
+// Leitura de site sem transporte seguro neste ambiente: registrada por etapa no estado do job e mostrada UMA vez no
+// relatório, como pendência técnica (não se resolve por aprovação), nunca como ausência de CNPJ, canal, pessoa ou papel.
+const noteSiteGap = (ctx, part, n) => { if (n) (ctx.state.siteGap ??= {})[part] = (ctx.state.siteGap[part] ?? 0) + n; };
+function siteGapSummary(state) {
+  const g = state.siteGap;
+  if (!g) return null;
+  const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata sem CNPJ conciliado` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s) pelo site` : null].filter(Boolean);
+  return {
+    parts,
+    note: `Pendência técnica, que não se resolve por aprovação: a leitura de sites corporativos não está disponível neste ambiente (falta o transporte que valida o IP de destino). Não lidos: ${parts.join("; ")}. Para concluir, execute a leitura num ambiente com esse transporte (prévia local) ou decida a alternativa registrada em docs/OPERACAO.md.`,
+  };
 }
 
 // ---------------------------------------------------------------- papel comercial (internacional)
@@ -616,7 +640,11 @@ async function readRoles(ctx) {
     else ctx.log("accept", "pending", `Perfis do diretório: ${errText(v)}. O papel dessas empresas fica desconhecido até a leitura.`);
   }
   const r = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery/roles`, "POST", { limit: 25 });
-  if (ok(r)) { state.roleRead.sites += r.data.read ?? 0; more ||= (r.data.remaining ?? 0) > 0; }
+  if (ok(r) && r.data.pending) {
+    // Sem transporte seguro: nenhuma rodada a mais muda isso (sem repetir); pendência técnica registrada uma vez.
+    if (!state.roleRead.sitePending) noteSiteGap(ctx, "roles", r.data.remaining ?? 0);
+    state.roleRead.sitePending = r.data.remaining ?? 0;
+  } else if (ok(r)) { state.roleRead.sites += r.data.read ?? 0; more ||= (r.data.remaining ?? 0) > 0; }
   else ctx.log("accept", "pending", `Sites das empresas (papel comercial): ${errText(r)}. O papel fica pelo que as fontes já trouxeram.`);
   if (more && state.roleRead.rounds < ROLE_ROUNDS_MAX) return { waitFor: "roles", waitMs: 5_000 };
   state.roleRead.done = true;
@@ -811,6 +839,7 @@ const NATIONAL = {
     const transport = siteTransport(env, ctx.deps);
     // Sem transporte seguro: nenhum site lido nem marcado como lido; pendência técnica (não "CNPJ não publicado").
     if (!transport) {
+      noteSiteGap(ctx, "conciliate", todo.length);
       ctx.log("conciliate", "pending", `${NO_SITE_TRANSPORT}: ${todo.length} site(s) de candidata(s) não lido(s); as candidatas seguem sem CNPJ conciliado pelo site.`);
       return { outcome: "pending" };
     }
@@ -932,12 +961,14 @@ const NATIONAL = {
     if (ctx.state.osm === "browser") cov["osm-overpass"] = { status: "ok", count: null, note: "consultado pelo navegador" };
     if (ctx.state.osm === "skipped") cov["osm-overpass"] = { status: "unavailable", count: 0, note: "não consultado (decisão de seguir sem a busca no mapa)" };
     const sitesRead = Object.values(ctx.state.sites ?? {});
-    cov["company-site"] = { status: sitesRead.length ? "ok" : "not_applicable", count: sitesRead.length, note: sitesRead.length ? `${sitesRead.filter((x) => x.cnpjs.length).length} de ${sitesRead.length} sites com CNPJ publicado` : "nenhuma candidata com site publicado" };
+    const gap = siteGapSummary(ctx.state);
+    if (ctx.state.siteGap?.conciliate) cov["company-site"] = { status: "unavailable", count: 0, note: `leitura de site indisponível neste ambiente: ${ctx.state.siteGap.conciliate} site(s) não lido(s) — pendência técnica, não ausência de CNPJ publicado` };
+    else cov["company-site"] = { status: sitesRead.length ? "ok" : "not_applicable", count: sitesRead.length, note: sitesRead.length ? `${sitesRead.filter((x) => x.cnpjs.length).length} de ${sitesRead.length} sites com CNPJ publicado` : "nenhuma candidata com site publicado" };
     cov["br-cnpj-ws"] = { status: lk.failed ? "partial" : "ok", count: (lk.fetched ?? 0) + (lk.cached ?? 0), note: `consulta só por CNPJ (não busca por nome); adiadas ${lk.deferred ?? 0}, falhas ${lk.failed ?? 0}` };
     const abicSet = new Set((ctx.state.abicNames ?? []).map((n) => n.toUpperCase()));
     const toIdentify = queue.filter((x) => (x.names ?? []).some((n) => abicSet.has(String(n).toUpperCase())));
     const queueRest = queue.filter((x) => !toIdentify.includes(x));
-    const partial = Object.values(cov).some((x) => ["unavailable", "partial", "empty"].includes(x.status)) || toIdentify.length > 0 || (lk.deferred ?? 0) > 0;
+    const partial = Object.values(cov).some((x) => ["unavailable", "partial", "empty"].includes(x.status)) || toIdentify.length > 0 || (lk.deferred ?? 0) > 0 || !!gap;
     const summary = {
       market: "national",
       coverage: cov,
@@ -956,7 +987,9 @@ const NATIONAL = {
       nextAction: toIdentify.length && !registered.length ? `Identificar CNPJ e município de ${toIdentify.length} torrefadora(s) certificada(s) nos estados da área; sem CNPJ, nenhuma é cadastrada.` : queue.length ? `Revisar ${queue.length} pendência(s) na rodada (seção Conferir).` : registered.length ? "Qualificar as empresas cadastradas (evidência de compra e canal) antes de qualquer ficha." : "Nenhuma empresa cadastrada: ajustar segmentos ou trazer candidatas por importação ou pesquisa assistida.",
       roundId: ctx.state.roundId,
       existing: ctx.state.existing ?? null,
+      technical: gap,
     };
+    if (gap) summary.nextAction = `${gap.note} Depois: ${summary.nextAction}`;
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} cadastrada(s) em descoberta, ${summary.exceptions} na fila de exceções. ${summary.nextAction}`);
     return { summary };
   },
@@ -1308,7 +1341,12 @@ const INTERNATIONAL = {
       nextAction: cards.length ? "Validar a compra de cada empresa (evidência própria) na busca do país antes de qualquer ficha." : "Nenhuma empresa encontrada nas fontes gratuitas cobertas: tente outro país ou pesquisa assistida.",
       searchId: ctx.state.searchId, campaignId: ctx.state.campaignId, analysisId: ctx.state.analysisId,
       existing: ctx.state.existing ?? null,
+      technical: siteGapSummary(ctx.state),
     };
+    if (summary.technical) {
+      summary.partial = true;
+      summary.nextAction = `${summary.technical.note} Depois: ${summary.nextAction}`;
+    }
     summary.assessment = await assess(ctx, summary);
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} empresa(s) na busca, ${summary.exceptions} exceção(ões). ${summary.nextAction}`);
     return { summary };

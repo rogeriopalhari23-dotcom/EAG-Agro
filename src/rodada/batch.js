@@ -42,7 +42,9 @@ function classify(est, d, a, pendingConc, fetchProblem) {
 const PRIORITY = { qualified_purchase: 0, qualified_use: 1, exception: 2, discovery: 3, separated: 4, outside: 5 };
 
 // input: { config, municipalities, candidates, fetchers: { [sourceId]: async (est) => record }, state, clock, now }
-export async function runRound({ config: raw, municipalities, candidates, fetchers = {}, state = { establishments: {} }, clock = {}, now = new Date().toISOString(), officialIds = null }) {
+// priorRegistry: Map(chave do estabelecimento → consulta cadastral já feita em outra rodada do mesmo cadastro), com fonte e
+// data originais. Só a consulta é reaproveitada (dentro da validade da fonte); o estabelecimento daquela rodada não entra nesta.
+export async function runRound({ config: raw, municipalities, candidates, fetchers = {}, state = { establishments: {} }, clock = {}, now = new Date().toISOString(), officialIds = null, priorRegistry = null }) {
   const v = validateRoundConfig(raw);
   if (!v.ok) return { ok: false, errors: v.errors };
   const config = v.config;
@@ -65,7 +67,7 @@ export async function runRound({ config: raw, municipalities, candidates, fetche
     const old = state.establishments?.[est.key];
     // Consulta cadastral: só com identificador completo e fonte configurada para o país; reaproveita a anterior válida.
     const src = registrySources.find((s) => !s.countries || s.countries.includes(est.country));
-    let registry = old?.registry ?? null, fetchProblem = null;
+    let registry = old?.registry ?? priorRegistry?.get(est.key) ?? null, fetchProblem = null;
     // Situação da consulta cadastral desta execução (o resumo conta a partir daqui, nunca do texto das pendências):
     // fetched | cached | deferred (limite interno, HTTP 429 ou fonte bloqueada após 429) | failed | not_found |
     // unavailable (sem fonte ou sem implementação) | not_applicable (sem identificador).

@@ -113,7 +113,18 @@ for (const r of READERS) {
       assert.equal(st, "unavailable_here");
       const row = ctx.DB.raw.prepare("SELECT sources_json,refresh_after FROM people_research WHERE company_id=?").get(ctx.id);
       assert.equal(companyBuyerStatus({ research: row }).state, "incomplete", "pesquisa incompleta, não 'nenhuma pessoa'");
-      assert.equal((await r.run(ctx, ctx.id)).data.reused, false, "a pendência não é reaproveitada como pesquisa feita");
+      // Sem transporte, repetir não faz nada melhor: a pesquisa é reaproveitada (sem nova consulta nem gravação) e continua
+      // mostrando a pendência; a releitura do site depende de haver transporte (teste abaixo).
+      const again = await r.run(ctx, ctx.id);
+      assert.equal(again.data.reused, true);
+      assert.ok(again.data.sources.some((x) => x.status === "unavailable_here"), "pendência continua visível");
+      assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='people.researched' AND entity_id=?").get(ctx.id).n, 1, "sem gravação repetida");
+      // Transporte disponível depois: o site é lido; a pesquisa continua dentro do prazo das demais fontes.
+      const net = transport(ctx.env, "seguro", r.sites(r.host));
+      const later = await r.run(ctx, ctx.id);
+      assert.equal(later.data.reused, false);
+      assert.ok(net.connections.length > 0, "site lido quando há transporte");
+      assert.ok(r.written(ctx, ctx.id) > 0);
     }
   });
 

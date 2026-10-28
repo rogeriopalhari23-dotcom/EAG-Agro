@@ -20,6 +20,7 @@ import { currentPolicy } from "./prospect/engine.js";
 import { validCnpj } from "./prospect/site.js";
 import { uncoveredLimitations } from "./prospect/defaults.js";
 import { runRound } from "./rodada/batch.js";
+import { establishmentKey } from "./rodada/establishment.js";
 import { officialIdIndex } from "./official-ids.js";
 import { buildRegistrationBatch } from "./rodada/acceptance.js";
 import { brCnpjWs } from "./rodada/sources/br-cnpj-ws.js";
@@ -430,7 +431,10 @@ export async function executeRound(request, env, actor, rid, id, deps = {}) {
   // Lista oficial de identificadores (registro → CNPJ completo), só para os registros desta rodada.
   const registries = [...cands, ...Object.values(state.establishments).map((x) => x.input)].filter((c) => !c?.registrationId).map((c) => c?.hints?.sipeagroRegistry).filter(Boolean);
   const officialIds = registries.length ? await officialIdIndex(env, registries) : null;
-  const run = await runRound({ config: r.config, municipalities, candidates: cands, fetchers, state, now: at, clock: { now: () => 0, sleep: async () => {} }, officialIds });
+  // Consulta cadastral já feita em outra rodada deste cadastro (mesmo identificador completo): reaproveitada com a fonte e
+  // a data originais, dentro da validade da fonte (src/rodada/batch.js). Evita consultar de novo uma fonte limitada por minuto.
+  const priorRegistry = await priorRegistries(env, actor.tenant_id, id, [...cands, ...Object.values(state.establishments).map((x) => x.input)].filter(Boolean));
+  const run = await runRound({ config: r.config, municipalities, candidates: cands, fetchers, state, now: at, clock: { now: () => 0, sleep: async () => {} }, officialIds, priorRegistry });
   if (!run.ok) fail(422, "round_failed", "A rodada não pôde ser executada.", { errors: run.errors });
   const keys = new Set(run.results.map((x) => x.key));
   const stmts = [];
@@ -623,4 +627,19 @@ export async function existingForRound(env, actor, id) {
   if (!m) return { items: [], reason: "Origem sem coordenada: o reaproveitamento por distância não é calculado." };
   const radiusKm = Number(c.radius?.value ?? 0) * (c.radius?.unit === "mi" ? 1.609344 : 1);
   return { items: await existingCompatible(env, actor.tenant_id, { product: p, market: "national", origin: m, radiusKm }) };
+}
+
+// Consultas cadastrais de outras rodadas do mesmo cadastro para os identificadores completos desta (a mais recente de cada).
+async function priorRegistries(env, tenant, roundId, inputs) {
+  const keys = [...new Set(inputs.map((c) => establishmentKey(c)).filter((k) => !k.provisional).map((k) => k.key))];
+  const out = new Map();
+  for (let i = 0; i < keys.length; i += 50) {
+    const part = keys.slice(i, i + 50);
+    const rows = (await s(env, `SELECT e.est_key,e.state_json FROM round_establishments e JOIN discovery_rounds d ON d.id=e.round_id WHERE d.tenant_id=? AND e.round_id<>? AND e.est_key IN (${part.map(() => "?").join(",")})`, tenant, roundId, ...part).all()).results;
+    for (const row of rows) {
+      const reg = JSON.parse(row.state_json)?.registry;
+      if (reg?.fetchedAt && (!out.has(row.est_key) || out.get(row.est_key).fetchedAt < reg.fetchedAt)) out.set(row.est_key, reg);
+    }
+  }
+  return out;
 }
