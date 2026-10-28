@@ -141,6 +141,11 @@ export async function erasuresConsistent(env, tenant) {
   return r2.every((id) => d1.has(id)) && r2Discards.every((id) => d1Discards.has(id));
 }
 
+// Evidências pessoais abrangidas por uma exclusão: as das pessoas ligadas ao contato (person_candidates.contact_id) e,
+// no descarte, as de todas as pessoas da empresa. Ligação só por identificador, nunca por nome ou domínio.
+const EVIDENCE_OF_CONTACT = "person_id IN (SELECT id FROM person_candidates WHERE tenant_id=? AND contact_id=?)";
+const EVIDENCE_OF_COMPANY = "(company_id=? OR person_id IN (SELECT id FROM person_candidates WHERE tenant_id=? AND company_id=?))";
+
 // mode "request": pedido do titular (supressão do e-mail, plano dos telefones, registro próprio de exclusão).
 // mode "discard": descarte da empresa (C1): mesma eliminação dos dados pessoais, SEM supressão (descarte não é
 // oposição), sem plano de telefone e sem registro individual (o descarte tem o seu).
@@ -155,7 +160,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
   // Telefones lidos antes da purga (depois dela não há mais número a classificar).
   const phonePlan = request ? await phoneErasureStatements(env, actor, rid, contactId, await contactPhones(env, tenant, contactId), phoneClassification) : { st: [], counts: {} };
 
-  const [messages, own, shared, candidates, logs, resolved, company] = await env.DB.batch([
+  const [messages, own, shared, candidates, logs, resolved, company, evidence] = await env.DB.batch([
     s(env, "SELECT m.id,m.subject_enc FROM ficha_messages m JOIN ficha_versions v ON v.id=m.version_id JOIN fichas f ON f.id=v.ficha_id WHERE f.tenant_id=? AND m.contact_id=? AND m.purged_at IS NULL", tenant, contactId),
     s(env, "SELECT id,r2_key,content_purged_at FROM inbound_messages WHERE tenant_id=? AND ? IS NOT NULL AND from_hash=?", tenant, hash, hash),
     s(
@@ -168,6 +173,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     s(env, "SELECT l.id,l.detail FROM send_log l JOIN send_outbox o ON o.id=l.outbox_id WHERE o.tenant_id=? AND o.contact_id=? AND l.detail LIKE '%@%'", tenant, contactId),
     s(env, "SELECT id,resolved_reason FROM send_outbox WHERE tenant_id=? AND contact_id=? AND resolved_reason LIKE '%@%'", tenant, contactId),
     s(env, "SELECT co.id,co.website FROM companies co JOIN contacts ct ON ct.company_id=co.id WHERE ct.tenant_id=? AND ct.id=?", tenant, contactId),
+    s(env, `SELECT COUNT(*) n FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_CONTACT}`, tenant, tenant, contactId),
   ]);
   // Todas as mensagens dela alcançam as tarefas (inclusive ligadas à mão depois de uma purga); só as ainda com
   // conteúdo são purgadas de novo.
@@ -236,6 +242,10 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
       "UPDATE person_candidates SET name_encrypted=?,name_hash='purged:'||id,relevance=?,title_encrypted=NULL,email_encrypted=NULL,email_source_url=NULL,phone_encrypted=NULL,phone_source_url=NULL,purchase_note=NULL,purchase_source_url=NULL,source_url='purged',status='dismissed',dismiss_reason='personal_data_deleted' WHERE tenant_id=? AND contact_id=? AND dismiss_reason IS NOT 'personal_data_deleted'",
       marker, PURGED, tenant, contactId,
     ),
+    // Evidência por dimensão (0053) das pessoas ligadas a este contato: URL da página da pessoa, cargo, função, commodity,
+    // estado do contato e o hash do nome no tenant (comparação de homônimos). Sai inteira, no mesmo lote: o vínculo é o
+    // contact_id do candidato, nunca nome parecido ou domínio. A supressão do e-mail (abaixo) é outro identificador e fica.
+    s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_CONTACT}`, tenant, tenant, contactId),
     s(env, "UPDATE contact_verifications SET source_reference=NULL WHERE tenant_id=? AND contact_id=?", tenant, contactId),
     ...logs.results.map((l) => s(env, "UPDATE send_log SET detail=? WHERE id=?", redactAddresses(l.detail), l.id)),
     ...resolved.results.map((r) => s(env, "UPDATE send_outbox SET resolved_reason=? WHERE id=?", redactAddresses(r.resolved_reason), r.id)),
@@ -264,6 +274,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     inboundPurged: ownIds.length,
     sendLogRedacted: logs.results.length + resolved.results.length,
     impressumCacheTrimmed: !!impressum,
+    personEvidenceDeleted: evidence.results[0]?.n ?? 0,
     suppressed: !!hash && request,
   };
   st.push(auditStatement(env, actor, rid, reapply ? "contact.personal_data_reapplied" : "contact.personal_data_deleted", "contact", contactId, { legalBasis, mode, companyId: c?.company_id ?? null, ...counts, sharedRetained: shared.results.length }));
@@ -416,6 +427,7 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
   }
   const marker = await encryptPii(PURGED, env);
   const peopleLeft = (await s(env, "SELECT COUNT(*) n FROM person_candidates WHERE tenant_id=? AND company_id=? AND name_hash NOT LIKE 'purged:%'", tenant, companyId).first()).n;
+  const evidenceLeft = (await s(env, `SELECT COUNT(*) n FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_COMPANY}`, tenant, companyId, tenant, companyId).first()).n;
   const r = await commit(env, [
     // Pessoas de compras sem contato (ou ainda não purgadas): mesmos campos da exclusão; terceiros de outras empresas não.
     s(
@@ -423,6 +435,8 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
       "UPDATE person_candidates SET name_encrypted=?,name_hash='purged:'||id,relevance=?,title_encrypted=NULL,email_encrypted=NULL,email_source_url=NULL,phone_encrypted=NULL,phone_source_url=NULL,purchase_note=NULL,purchase_source_url=NULL,source_url='purged',status='dismissed',dismiss_reason='company_discarded' WHERE tenant_id=? AND company_id=? AND name_hash NOT LIKE 'purged:%'",
       marker, PURGED, tenant, companyId,
     ),
+    // Evidência por dimensão (0053) das pessoas desta empresa, no mesmo lote da purga dos candidatos.
+    s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_COMPANY}`, tenant, companyId, tenant, companyId),
     // Tarefas da empresa: roteiro, canal, próxima ação, telefone, resultado (notas) e histórico de edição.
     s(env, "DELETE FROM task_revisions WHERE tenant_id=? AND task_id IN (SELECT id FROM tasks WHERE tenant_id=? AND company_id=?)", tenant, tenant, companyId),
     s(
@@ -443,8 +457,8 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
       tenant, companyId, when, rid, reapply ? at : null,
     ),
     auditStatement(env, actor, rid, reapply ? "company.discard_reapplied" : "company.discarded", "company", companyId, {
-      reason, previousStatus: c.pipeline_status, contactsPurged, peopleWithoutContactPurged: peopleLeft, impressumPurged, impressumShared,
+      reason, previousStatus: c.pipeline_status, contactsPurged, peopleWithoutContactPurged: peopleLeft, personEvidenceDeleted: evidenceLeft, impressumPurged, impressumShared,
     }),
   ]);
-  return { id: companyId, status: "inactive", contactsPurged, peopleWithoutContactPurged: peopleLeft, impressumPurged, impressumShared, suppressionsCreated: 0, results: r.length };
+  return { id: companyId, status: "inactive", contactsPurged, peopleWithoutContactPurged: peopleLeft, personEvidenceDeleted: evidenceLeft, impressumPurged, impressumShared, suppressionsCreated: 0, results: r.length };
 }

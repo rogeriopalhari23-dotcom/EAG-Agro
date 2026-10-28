@@ -4357,3 +4357,36 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - contraprova: sem a conferência do Worker, 2 falham; sem a da ponte, 1 falha.
 - **Detalhe:** `revisao-2026-10-22/DESTINATARIO-APROVADO-20261028.md`.
 - Nenhuma publicação, atualização da ponte em uso, SMTP real, contato ou produção.
+
+## 2026-10-28 — Revisão de `4fed1a5`: A1 corrigido (exclusão alcança `person_evidence`)
+
+- **Revisão:** feita pelo mesmo agente que implementou parte do código, sem participação externa. O relatório fica fora do repositório (`eag-compass-rev-indep-20261028\RELATORIO-REVISAO-4fed1a5.md`). Só o A1 foi corrigido; A2–A7 e os inconclusivos continuam abertos.
+- **Causa:** a exclusão pedida pelo titular e o descarte da empresa (`src/erasure.js`) tratavam só `person_candidates`. As linhas de `person_evidence` (migração 0053) da mesma pessoa ficavam com:
+  - a URL da página dela;
+  - cargo, função, commodity e estado do contato;
+  - o `tenantNameHash` em `detail_json`, que continuava sendo usado na comparação de homônimos (`src/people.js`, `listPeople`).
+- **Correção:** `DELETE FROM person_evidence` no mesmo lote atômico da purga.
+  - **Pedido do titular:** as evidências das pessoas ligadas ao contato (`person_candidates.contact_id`).
+  - **Descarte:** as de todas as pessoas da empresa (`company_id` ou `person_candidates.company_id`).
+  - A ligação é só por identificador, nunca por nome ou domínio.
+  - A reaplicação depois de restauração (`/api/erasures/reapply`) passa pelos mesmos caminhos.
+  - A auditoria registra só a contagem (`personEvidenceDeleted`).
+- **Preservados:**
+  - pessoas de nome parecido na mesma empresa;
+  - o homônimo de outra empresa;
+  - a supressão do e-mail (`suppression_entries`, HMAC do endereço), que impede novo contato e é outro identificador, diferente do hash do nome;
+  - as supressões existentes;
+  - os registros de oposição. A retenção do nome cifrado em `contact_objections` continua **pendente de decisão**, sem mudança nesta etapa.
+- **Testes:** `tests/exclusao-evidencias.test.mjs` (3), pelas rotas `delete-personal-data`, `discard`, `people` e `erasures/reapply`. Cobrem:
+  - ausência da evidência, da URL e do hash;
+  - fim do apontamento de homônimo pelo dado excluído;
+  - preservação do que não foi abrangido;
+  - supressões;
+  - auditoria sem dados pessoais;
+  - repetição sem efeito;
+  - `foreign_key_check` limpo;
+  - falha simulada do lote: resposta de erro, nada alterado, reaplicação concluindo a purga.
+- **Contraprova** no código anterior: sobram 5 linhas de evidência na exclusão pelo titular e 10 no descarte (esperado: 0).
+- **Suíte:** `npm run check` com 686 + 2 + 46, sem falhas.
+- **Resíduos antigos:** a 0053 nunca foi aplicada em produção, então não há resíduo real. Nenhuma limpeza retroativa foi executada. Bancos locais antigos podem ter linhas de pessoas já excluídas: elas ficam até uma decisão explícita.
+- Nenhuma publicação, produção, migração remota, Brave, consulta paga, contato, alteração da ponte em execução ou pacote novo.
