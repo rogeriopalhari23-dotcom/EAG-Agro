@@ -185,45 +185,63 @@ async function research(env, actor, rid, c, deps) {
   let added = 0, evidence = 0;
   const sources = siteOnly ? prevSources.filter((x) => x.kind !== "company_site") : [];
   const date = at.slice(0, 10);
-  for (const src of found) {
-    sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null });
-    // Compras primeiro: a pessoa de compras entra mesmo quando o limite geral (3) já foi usado por representantes.
-    const list = [...(src.people ?? [])].sort((a, b) => (b.title?.purchasing ? 1 : 0) - (a.title?.purchasing ? 1 : 0));
-    for (const p of list) {
-      const h = await nameHash(env, actor.tenant_id, c.id, p.name);
-      let personId = byHash.get(h);
-      const site = src.kind === "company_site";
-      const email = site ? p.email : src.email;
-      const scope = site ? (p.email ? "personal" : null) : emailScope(src.email, p.name, src.kind);
-      if (!personId) {
-        const purchasing = site && p.title?.purchasing;
-        if (purchasing ? purchasingRoom <= 0 : room <= 0) continue;
-        personId = crypto.randomUUID();
-        byHash.set(h, personId);
-        room--;
-        purchasingRoom--;
-        added++;
-        stmts.push(
-          s(
-            env,
-            "INSERT INTO person_candidates(id,tenant_id,company_id,unit_id,name_encrypted,name_hash,title_encrypted,role_suggestion,relevance,source_kind,source_url,verified_at,refresh_after,email_encrypted,email_source_url,email_scope,phone_encrypted,phone_source_url,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            personId, actor.tenant_id, c.id, src.unitId ?? null, await encryptPii(p.name, env), h, await encryptPii(site ? p.titleRaw : p.title, env),
-            site ? siteRole(p) : "provisional_decision_maker",
-            site ? `${p.title.pt} no site oficial da empresa — ${p.scope.pt}.` : relevanceOf(src.kind, p.title),
-            src.kind, site ? p.url : src.url, at, addDays(at, PEOPLE_REFRESH_DAYS[src.kind]),
-            await encryptPii(email, env), email ? (site ? p.url : src.url) : null, email ? scope : null, await encryptPii(site ? p.phone : src.phone, env), (site ? p.phone : src.phone) ? (site ? p.url : src.url) : null, actor.id,
-          ),
-        );
-      }
-      // Evidência por dimensão (histórico: leitura diferente vira outra linha; igual não duplica).
-      const person = site ? { ...p, emailScope: p.email ? "personal" : null } : { name: p.name, titleRaw: p.title, email: src.email, emailScope: scope, phone: null, lang: src.kind === "impressum" ? "de" : "pt" };
-      const tenantNameHash = await nameHash(env, actor.tenant_id, "", p.name);
-      for (const r of evidenceRows(person, { kind: src.kind, date, commodities })) {
-        evidence++;
-        stmts.push(s(env, "INSERT OR IGNORE INTO person_evidence(id,tenant_id,company_id,person_id,dimension,state,summary,detail_json,commodity,source_kind,source_url,source_lang,translated,fact_date,recorded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          crypto.randomUUID(), actor.tenant_id, c.id, personId, r.dimension, r.state, r.summary, JSON.stringify(r.dimension === "identity" ? { ...r.detail, tenantNameHash } : r.detail), r.commodity, src.kind, (site ? p.url : src.url) ?? "", person.lang ?? null, r.translated ? 1 : 0, date, actor.id));
-      }
+  // Prioridade ANTES do corte, entre todas as fontes (revisão de 2026-10-27): compras sustentadas, atuação comercial ou
+  // compras com a commodity, indícios, direção/representante legal, outras áreas. Assim representantes do aviso legal
+  // ou pessoas de outras áreas não ocupam as vagas antes de um responsável pertinente. Todas as extraídas são avaliadas;
+  // gravadas: até 5 quando há alguém pertinente (3 sem); as demais ficam contadas na fonte, sem cadastro.
+  for (const src of found) sources.push({ kind: src.kind, url: src.url ?? null, status: src.status, found: src.people?.length ?? 0, note: src.note ?? (src.headOnly ? "Só o endereço da sede (matriz) na fonte; a unidade que compra pode ser outra." : null), unit: src.unit ?? null });
+  const rankOf = (src, p) => {
+    if (src.kind !== "company_site") return 3;
+    const t = p.title ?? {};
+    // Compras de outra categoria ou de outra commodity não são pertinentes a esta pesquisa: última faixa.
+    if (["other_category", "other_commodity"].includes(p.scope?.scope)) return 4;
+    if (t.purchasing || p.bioBuyResponsible) return 0;
+    if ((t.commercial || p.bioBuy || p.bioTrade) && p.scope?.scope === "declared") return 1;
+    if (p.bioBuy || p.bioTrade || t.commercial) return 2;
+    if (["executive", "legal_rep"].includes(t.function)) return 3;
+    return 4;
+  };
+  const items = found.flatMap((src) => (src.people ?? []).map((p, k) => ({ src, p, rank: rankOf(src, p), k }))).sort((a, b) => a.rank - b.rank || a.k - b.k);
+  const pertinentCount = items.filter((x) => x.rank <= 2).length;
+  let skipped = 0;
+  for (const { src, p, rank } of items) {
+    const h = await nameHash(env, actor.tenant_id, c.id, p.name);
+    let personId = byHash.get(h);
+    const site = src.kind === "company_site";
+    // E-mail da pessoa só com associação explícita na entrada dela; ambíguo fica sem escopo (conferir); o do aviso
+    // legal segue a regra antiga de escopo, mas a evidência diz que a associação à pessoa não é explícita.
+    const email = site ? p.email : src.email;
+    const scope = site ? (p.email && !p.emailNote ? "personal" : null) : emailScope(src.email, p.name, src.kind);
+    if (!personId) {
+      const pertinent = rank <= 2;
+      if (pertinent ? purchasingRoom <= 0 : room <= 0) { skipped++; continue; }
+      personId = crypto.randomUUID();
+      byHash.set(h, personId);
+      room--;
+      purchasingRoom--;
+      added++;
+      stmts.push(
+        s(
+          env,
+          "INSERT INTO person_candidates(id,tenant_id,company_id,unit_id,name_encrypted,name_hash,title_encrypted,role_suggestion,relevance,source_kind,source_url,verified_at,refresh_after,email_encrypted,email_source_url,email_scope,phone_encrypted,phone_source_url,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          personId, actor.tenant_id, c.id, src.unitId ?? null, await encryptPii(p.name, env), h, await encryptPii(site ? p.titleRaw : p.title, env),
+          site ? siteRole(p) : "provisional_decision_maker",
+          site ? `${p.title.pt} no site oficial da empresa — ${p.scope.pt}.` : relevanceOf(src.kind, p.title),
+          src.kind, site ? p.url : src.url, at, addDays(at, PEOPLE_REFRESH_DAYS[src.kind]),
+          await encryptPii(email, env), email ? (site ? p.url : src.url) : null, email ? scope : null, await encryptPii(site ? p.phone : src.phone, env), (site ? p.phone : src.phone) ? (site ? p.url : src.url) : null, actor.id,
+        ),
+      );
     }
+    // Evidência por dimensão (histórico: leitura diferente vira outra linha; igual não duplica).
+    const person = site ? { ...p, emailBasis: "entry" } : { name: p.name, titleRaw: p.title, email: src.email, emailBasis: "legal_notice", emailScope: scope, phone: null, lang: src.kind === "impressum" ? "de" : "pt" };
+    const tenantNameHash = await nameHash(env, actor.tenant_id, "", p.name);
+    for (const r of evidenceRows(person, { kind: src.kind, date, commodities })) {
+      evidence++;
+      stmts.push(s(env, "INSERT OR IGNORE INTO person_evidence(id,tenant_id,company_id,person_id,dimension,state,summary,detail_json,commodity,source_kind,source_url,source_lang,translated,fact_date,recorded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        crypto.randomUUID(), actor.tenant_id, c.id, personId, r.dimension, r.state, r.summary, JSON.stringify(r.dimension === "identity" ? { ...r.detail, tenantNameHash } : r.detail), r.commodity, src.kind, (site ? p.url : src.url) ?? "", person.lang ?? null, r.translated ? 1 : 0, date, actor.id));
+    }
+  }
+  for (const src of found) {
     // Leitura completa do site sem uma pessoa antes lida nele: vínculo atual não confirmado (o anterior fica no histórico).
     if (src.kind === "company_site" && ["ok", "not_found"].includes(src.status)) {
       const seen = new Set(await Promise.all((src.people ?? []).map((p) => nameHash(env, actor.tenant_id, c.id, p.name))));
@@ -233,6 +251,9 @@ async function research(env, actor, rid, c, deps) {
           crypto.randomUUID(), actor.tenant_id, c.id, b.id, `não aparece mais nas páginas do site lidas em ${date} (vínculo atual não confirmado; o anterior fica no histórico)`, src.url ?? "", date, actor.id));
     }
   }
+  // Contagem por etapa (extraídas, avaliadas, gravadas, não gravadas pelo limite) fica com a fonte da pesquisa.
+  const tally = { extracted: items.length, evaluated: items.length, pertinent: pertinentCount, persistedNew: added, skippedByLimit: skipped };
+  if (sources.length) sources[sources.length - 1] = { ...sources[sources.length - 1], tally };
   const requests = found.reduce((n, x) => n + (x.requests ?? 0), 0);
   // Prazo da fonte mais curta que respondeu; sem fonte útil, tenta de novo em 30 dias.
   const okDays = found.filter((x) => ["ok", "not_found"].includes(x.status)).map((x) => PEOPLE_REFRESH_DAYS[x.kind]);
@@ -246,7 +267,7 @@ async function research(env, actor, rid, c, deps) {
     auditStatement(env, actor, rid, "people.researched", "company", c.id, { added, evidence, requests, sources: sources.map((x) => `${x.kind}:${x.status}`), channel: actor.role === "system" ? "automation" : "user" }),
   );
   await commit(env, stmts);
-  return { companyId: c.id, reused: false, added, evidence, requests, sources };
+  return { companyId: c.id, reused: false, added, evidence, requests, sources, tally };
 }
 
 // POST /api/foreign-searches/:id/people/research — lote pequeno das empresas aderentes da busca ainda não pesquisadas.
@@ -374,7 +395,12 @@ export async function listPeople(env, actor, companyId, deps = {}) {
       purchaseEvidence: r.purchase_note ? { note: r.purchase_note, sourceUrl: r.purchase_source_url, confirms: false } : null,
       state: decider ? "decisor de compras confirmado" : titleOk ? "cargo verificado" : STATE_LABEL[r.status],
       email: email ? { value: email, scope: r.email_scope, source: r.email_source_url, validation: ct?.email_validation ?? "not_validated",
-        note: r.email_scope === "personal" ? "E-mail pessoal publicado na fonte; entrega não validada." : r.email_scope === "registry" ? "E-mail do cadastro da Receita (costuma ser do contador) — não é da pessoa." : "Caixa geral da empresa — não é da pessoa." } : null,
+        // Associação explícita na fonte, não o nome no endereço (revisão de 2026-10-27). Publicado ≠ validado para envio.
+        note: r.email_scope === "personal" && r.source_kind === "company_site" ? "E-mail publicado na entrada da pessoa no site (associação explícita na fonte); entrega não validada."
+          : r.email_scope === "personal" ? "E-mail com o nome da pessoa publicado na fonte como contato da empresa: associação à pessoa a conferir; entrega não validada."
+          : r.email_scope === "registry" ? "E-mail do cadastro da Receita (costuma ser do contador) — não é da pessoa."
+          : !r.email_scope && r.source_kind === "company_site" ? "E-mail na entrada da pessoa com associação ambígua (outro domínio ou nome de outra pessoa): conferir; não é contato confirmado."
+          : "Caixa geral da empresa — não é da pessoa." } : null,
       phone: phone ? { value: phone, source: r.phone_source_url, note: "Telefone publicado da empresa; não autoriza WhatsApp nem prova que atende a pessoa." } : null,
       dismissReason: r.dismiss_reason,
       // Produto por que responde: autoridade vale só para o produto confirmado; sem vínculo, "produto não informado".
@@ -418,7 +444,8 @@ export async function listPeople(env, actor, companyId, deps = {}) {
     // O que o Compass executa sozinho × o que depende de você (pesquisa assistida, nunca apresentada como automática).
     automation: {
       executed: "O Compass lê sozinho o site oficial da empresa (equipe, compras, contato, aviso legal), o aviso legal obrigatório (Alemanha, Áustria, Suíça, Liechtenstein) e o quadro societário da Receita (Brasil), em lotes e com prazo de atualização.",
-      assisted: "LinkedIn e busca web: só por pesquisa assistida, aberta por você (sem login automatizado, sem extração e sem busca paga). O que você confirmar entra com a fonte, como registro manual.",
+      assisted: "Fora do fluxo automático: os links desta tela (LinkedIn e busca web pelo nome exato da empresa e funções de compras) são abertos por uma pessoa, ou por um agente com ferramenta permitida, identificado no registro. O que for confirmado entra com a fonte, como registro manual.",
+      unavailable: "Indisponível no Compass: integração com o LinkedIn (não há acesso autorizado no projeto; nada é consultado lá automaticamente), busca web complementar (Brave bloqueada pela decisão vigente sobre armazenamento) e bases pagas (sem contratação).",
     },
     assisted: assistedLinks(c, { commodities: (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM demands WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity) }),
     notice: "Pessoa encontrada em fonte pública é contato a validar. Aceitar um contato não confirma poder de compra nem autoriza envio: cargo e poder de compra só valem com verificação registrada, e cada destinatário precisa de ficha aprovada. Nenhum e-mail é deduzido do domínio; telefone publicado não autoriza WhatsApp. LinkedIn só por consulta manual.",

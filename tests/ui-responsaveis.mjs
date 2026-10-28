@@ -34,7 +34,7 @@ const src = crypto.randomUUID();
 c.DB.raw.prepare("INSERT INTO foreign_search_sources(id,search_id,source_label,source_kind,result_count,api_calls,cost_usd,recorded_by) VALUES (?,?,'OpenStreetMap (Overpass)','adapter',0,1,0,'system-admin')").run(src, s.id);
 c.DB.raw.prepare("INSERT INTO discovery_candidates(id,search_id,run_id,source,external_id,role,name,website,record_url,activity_code,roles_json) VALUES ('c0',?,?,'osm','x0','processor','Kaffee Nord GmbH (fictícia)','https://nord.example/','https://registro.invalid','craft=coffee_roaster','{\"signals\":[],\"read\":{\"site\":\"2026-10-27\"}}')").run(s.id, src);
 assert.equal((await c.api(`/api/foreign-searches/${s.id}/discovery/accept`, "POST", { ids: ["c0"] })).data.accepted, 1);
-const TEAM = '<html lang="de"><body><div><strong>Klara Nord</strong><br>Leitung Einkauf Rohkaffee<br><a href="mailto:k.nord@nord.example">E-Mail</a></div><div><strong>Tom Ost</strong><br>Geschäftsführer</div><div><strong>Peter Klein</strong><br>IT-Einkauf</div></body></html>';
+const TEAM = '<html lang="de"><body><div><strong>Klara Nord</strong><br>Leitung Einkauf Rohkaffee<br><a href="mailto:k.nord@nord.example">E-Mail</a></div><div><strong>Tom Ost</strong><br>Geschäftsführer</div><div><strong>Peter Klein</strong><br>IT-Einkauf</div><div><strong>Rita Rand</strong><br>Coffee-Trader<br>Mit viel Erfahrung handelt Rita Kaffee aus der ganzen Welt und versorgt Röstereien.</div></body></html>';
 globalThis.fetch = async (u) => { const x = new URL(u); if (x.hostname === "nord.example" && x.pathname === "/") return new Response('<html lang="de"><body><a href="/team">Team</a></body></html>', { status: 200, headers: { "content-type": "text/html" } }); if (x.hostname === "nord.example" && x.pathname === "/team") return new Response(TEAM, { status: 200, headers: { "content-type": "text/html" } }); return new Response("x", { status: 404, headers: { "content-type": "text/plain" } }); };
 const pr = (await c.api(`/api/foreign-searches/${s.id}/people/research`, "POST", {})).data;
 
@@ -78,12 +78,17 @@ try {
     const t = (await card.innerText()).replace(/\s+/g, " ");
     assert.match(t, /Klara Nord — gerente de compras \(cargo normalizado pelo Compass\)/);
     assert.match(t, /Relação com esta commodity: compras desta commodity declaradas na fonte \(resumo traduzido do alemão\)/);
-    assert.match(t, /Contato profissional: e-mail profissional publicado junto do nome da pessoa \(entrega não validada\)/);
+    assert.match(t, /Contato profissional: e-mail publicado na entrada da pessoa no site \(associação explícita na fonte; não validado para envio\)/);
+    // Trader: atuação comercial pertinente ao café, com a responsabilidade por compras não confirmada (revisão de 2026-10-27).
+    assert.match(t, /Rita Rand — trader \(atuação comercial com a commodity; compra não confirmada\)/);
+    assert.match(t, /atuação comercial com esta commodity \(responsabilidade por compras não confirmada\)/);
     assert.match(t, /Tom Ost — direção ou propriedade/);
     assert.match(t, /possível correspondência \(sem função de compras comprovada\)/);
-    assert.match(t, /compras de outra categoria ou commodity \(não pertinente a esta commodity\)/);
+    // Compras de outra categoria (informática) ficam na última faixa: com 3 vagas sem compras sustentadas além da primeira,
+    // não ocupam lugar de quem é pertinente (coberto também em tests/responsaveis-compras.test.mjs).
+    assert.doesNotMatch(t, /Peter Klein/);
     assert.match(t, /autoridade comercial não confirmada/);
-    assert.match(t, /Pesquisa assistida \(você\): LinkedIn e busca web/);
+    assert.match(t, /Pesquisa assistida: Fora do fluxo automático.*Indisponível no Compass: integração com o LinkedIn/);
     assert.doesNotMatch(t, /\b(Leitung|Einkauf|Geschäftsführer|Impressum|vertreten)\b/, "sem termos em alemão na interface");
     assert.ok((await card.getByRole("link", { name: "fonte" }).count()) >= 3, "fontes nos detalhes");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `sem rolagem horizontal em ${width} px`);

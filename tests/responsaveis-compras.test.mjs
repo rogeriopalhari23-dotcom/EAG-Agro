@@ -49,10 +49,20 @@ test("extração: só nome com cargo ao lado; vínculo encerrado; e-mail pessoal
     <div><strong>Willi West</strong><br>Handel, Logistik<br>Als Coffee Trader ist er Dein Ansprechpartner für Beratung und Auswahl.</div>
     <div><strong>Sara Süd</strong><br>Buchhaltung<br>Bei ihr sind die Zahlen sicher, in Zusammenarbeit mit vielen Kaffeebauern und Händlern.</div></body></html>`;
   const t2 = Object.fromEntries(extractPeople({ url: "https://trader.example/team", html: trader }, { siteHost: "trader.example", commodity: "coffee" }).map((p) => [p.name, p]));
-  assert.deepEqual([t2["Klara Nord"].title.function, t2["Klara Nord"].scope.scope], ["trader", "declared"]);
-  assert.deepEqual([t2["Tom Ost"].title.function, t2["Tom Ost"].bioPurchasing], ["executive", true]);
-  assert.deepEqual([t2["Willi West"].title.function, t2["Willi West"].bioPurchasing], ["other", true]);
-  assert.equal(t2["Sara Süd"].bioPurchasing, false, "contabilidade: menção solta na descrição não conta");
+  // Trader: atuação comercial com café declarada; o cargo não diz se compra (revisão de 2026-10-27).
+  assert.deepEqual([t2["Klara Nord"].title.function, t2["Klara Nord"].title.purchasing, t2["Klara Nord"].title.commercial, t2["Klara Nord"].scope.scope], ["trader", false, true, "declared"]);
+  assert.deepEqual([t2["Klara Nord"].bioBuy, t2["Klara Nord"].bioTrade], [false, true], "'Coffee-Trading … versorgt Röstereien' é comércio, não compra");
+  assert.deepEqual([t2["Tom Ost"].title.function, t2["Tom Ost"].bioBuy, t2["Tom Ost"].bioBuyResponsible], ["executive", true, false], "'viele Jahre im Ein- und Verkauf': indício, não responsabilidade atual");
+  assert.deepEqual([t2["Willi West"].title.function, t2["Willi West"].bioTrade, t2["Willi West"].bioBuy], ["other", true, false]);
+  assert.equal(t2["Sara Süd"].bioBuy || t2["Sara Süd"].bioTrade, false, "contabilidade: menção solta na descrição não conta");
+  // "Einkaufszeitpunkte" (momento de compra dos clientes) não é compra da pessoa.
+  const timing = extractPeople({ url: "https://t.example/team", html: '<html lang="de"><body><div><strong>Rita Rand</strong><br>Coffee-Trader<br>Sie berät Kunden zu Jahreskontrakten, Einkaufszeitpunkten und Qualitäten von Rohkaffee.</div></body></html>' }, { siteHost: "t.example", commodity: "coffee" })[0];
+  assert.equal(timing.bioBuy, false);
+  // Responsabilidade atual dita na fonte, em vários idiomas: sustenta compras mesmo sem cargo de compras.
+  for (const [lang, bio] of [["de", "Sie ist verantwortlich für den Einkauf von Rohkaffee aus Brasilien und Kolumbien."], ["en", "She is responsible for purchasing green coffee from origin and quality control."], ["es", "Ella se encarga de las compras de café verde para la empresa desde hace años."], ["it", "Lei è responsabile degli acquisti di caffè verde per tutta la torrefazione."]]) {
+    const x = extractPeople({ url: "https://t.example/team", html: `<html lang="${lang}"><body><div><strong>Lina Lopes</strong><br>Coffee-Trader<br>${bio}</div></body></html>` }, { siteHost: "t.example", commodity: "coffee" })[0];
+    assert.equal(x.bioBuyResponsible, true, lang);
+  }
 });
 
 async function world(t) {
@@ -95,9 +105,10 @@ test("empresa: dimensões separadas, commodity por commodity, histórico preserv
   assert.equal(by["Anna Becker"].buyer.contact.state, "confirmed_source");
   assert.equal(by["Peter Klein"].buyer.level, "purchasing_other", "comprador de outra categoria");
   assert.equal(by["Maria Schulz"].buyer.level, "possible_match", "diretora sem função de compras comprovada");
-  assert.match(by["Maria Schulz"].buyer.pending.join(" "), /função de compras não comprovada/);
+  assert.match(by["Maria Schulz"].buyer.pending.join(" "), /responsabilidade por compras não confirmada/);
   for (const p of v.people) assert.match(p.buyer.pending.join(" "), /autoridade comercial não confirmada/);
-  assert.match(v.automation.assisted, /pesquisa assistida/);
+  assert.match(v.automation.assisted, /Fora do fluxo automático/);
+  assert.match(v.automation.unavailable, /LinkedIn.*Brave/);
   // Idioma: cargo normalizado, resumos e pendências sem termos em alemão (fonte em alemão é traduzida e marcada).
   for (const p of v.people) {
     assert.ok(!GERMAN.test(`${p.title} ${p.buyer.titlePt} ${p.buyer.pending.join(" ")} ${p.buyer.role.summary} ${p.buyer.employment.summary}`), p.title);
@@ -140,4 +151,63 @@ test("empresa: dimensões separadas, commodity por commodity, histórico preserv
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM fichas").get().n, 0);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM send_outbox").get().n, 0);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_candidates WHERE status<>'to_validate'").get().n, 0);
+});
+
+test("leitura: trader sem atribuição de compras fica como atuação comercial pertinente; responsabilidade explícita sustenta compras", async () => {
+  const { evidenceRows, personReading } = await import("../src/buyer-research.js");
+  const read = (html) => {
+    const p = extractPeople({ url: "https://t.example/team", html }, { siteHost: "t.example", commodity: "coffee" })[0];
+    const rows = evidenceRows({ ...p, emailBasis: "entry" }, { kind: "company_site", date: "2026-10-27", commodities: ["coffee"] }).map((r) => ({ ...r, detail_json: JSON.stringify(r.detail), source_kind: "company_site", source_url: p.url, fact_date: "2026-10-27" }));
+    return personReading(rows, { commodity: "coffee" });
+  };
+  const only = read('<html lang="de"><body><div><strong>Klara Nord</strong><br>Coffee-Trader<br>Mit viel Erfahrung handelt Klara Kaffee aus der ganzen Welt und versorgt Röstereien.</div></body></html>');
+  assert.deepEqual([only.level, only.purchasingState, only.commercial, only.commodity.state], ["commercial_commodity", "not_confirmed", true, "confirmed_source"], "relação com café mantida; compra não confirmada");
+  assert.match(only.pending.join(" "), /responsabilidade por compras não confirmada \(atuação comercial não diz se a pessoa compra, vende ou os dois\)/);
+  assert.equal(only.authority.state, "not_confirmed", "autoridade é outra coisa e continua não confirmada");
+  const resp = read('<html lang="de"><body><div><strong>Klara Nord</strong><br>Coffee-Trader<br>Sie ist verantwortlich für den Einkauf von Rohkaffee aus Brasilien und Kolumbien.</div></body></html>');
+  assert.deepEqual([resp.level, resp.purchasingState, resp.purchasingBasis], ["purchasing_commodity", "sustained", "responsabilidade dita na descrição da pessoa"]);
+  // Vale para outras commodities e idiomas: trader de grãos em espanhol.
+  const { extractPeople: ex } = await import("../src/person-extraction.js");
+  const g = ex({ url: "https://g.example/equipo", html: '<html lang="es"><body><div><strong>Pablo Ruiz</strong><br>Trader de maíz</div></body></html>' }, { siteHost: "g.example", commodity: "corn" })[0];
+  assert.deepEqual([g.title.function, g.title.purchasing, g.scope.scope], ["trader", false, "declared"]);
+});
+
+test("contato: associação explícita na entrada da pessoa, não o nome no endereço; caixa do setor não vira pessoal", () => {
+  const html = `<html lang="es"><body>
+    <div><strong>Sol Mar</strong><br>Compras</div>
+    <div><strong>Ana Gómez</strong><br>Jefa de compras<br>ext214@empresa.example</div>
+    <div><strong>Luis Pardo</strong><br>Comprador<br>compras@empresa.example</div>
+    <div><strong>Eva Ruiz</strong><br>Compras<br>marta.lopez@empresa.example</div>
+    <div><strong>Juan Vila</strong><br>Compras<br>juan.vila@otra-empresa.example</div>
+    <div><strong>Rui Sol</strong><br>Compras</div><p>Para escribir a Rui: rs7@empresa.example</p>
+    <h3>Pie de página</h3><p>Dirección</p><p>Horario</p><p>Avisos</p><p>Otros</p><p>sol.mar@empresa.example · info@empresa.example</p></body></html>`;
+  const by = Object.fromEntries(extractPeople({ url: "https://empresa.example/equipo", html }, { siteHost: "empresa.example", commodity: "corn" }).map((p) => [p.name, p]));
+  assert.deepEqual([by["Ana Gómez"].email, by["Ana Gómez"].emailNote], ["ext214@empresa.example", null], "sem o nome no endereço, mas publicado na entrada dela");
+  assert.deepEqual([by["Luis Pardo"].email, by["Luis Pardo"].sectorEmail], [null, "compras@empresa.example"], "caixa do setor continua canal do setor");
+  assert.match(by["Eva Ruiz"].emailNote, /nome de outra pessoa/);
+  assert.match(by["Juan Vila"].emailNote, /outro domínio/);
+  assert.equal(by["Sol Mar"].email, null, "nome no endereço fora da entrada da pessoa não basta");
+  assert.equal(by["Rui Sol"].email, "rs7@empresa.example", "associação explícita na própria entrada, sem o nome no endereço");
+});
+
+test("limite: prioridade antes do corte entre as fontes; contagem por etapa", async (t) => {
+  const { env, DB, mk } = await world(t);
+  // Aviso legal com 3 representantes e site com 1 pessoa de compras e 3 de outras áreas.
+  const pages = {
+    "corte.example/robots.txt": "User-agent: *\nDisallow:",
+    "corte.example/": page('<a href="/impressum">Impressum</a><a href="/team">Team</a>'),
+    "corte.example/impressum": page("<p>Impressum</p><p>Geschäftsführer: Max Muster, Erika Muster, Hans Muster</p>"),
+    "corte.example/team": page('<div><strong>Lea Lang</strong><br>Leitung Einkauf Rohkaffee</div><div><strong>Ole Ost</strong><br>Marketing</div><div><strong>Uwe Ulm</strong><br>Buchhaltung</div><div><strong>Ida Ilm</strong><br>Logistik</div>'),
+  };
+  const calls = { n: 0 };
+  const id = await mk("Corte Kaffee GmbH (fictícia)", "https://corte.example/");
+  const r = await researchCompany(req(), env, admin, "rid", id, { fetch: siteOf(pages, calls), siteFetch: siteOf(pages, calls), now: "2026-10-27T10:00:00.000Z" });
+  // 8 extraídas = 3 do aviso legal + 5 do site (a mesma pessoa aparece no aviso legal e na página do aviso no site).
+  assert.equal(r.tally.extracted, 8, JSON.stringify(r.tally));
+  assert.equal(r.tally.evaluated, 8);
+  assert.equal(r.tally.pertinent, 1);
+  const names = (await listPeople(env, admin, id, { productId: "product-05" })).people.map((p) => p.name);
+  assert.ok(names.includes("Lea Lang"), "a pessoa de compras entra antes dos representantes e das outras áreas");
+  assert.equal(names.length, r.tally.persistedNew, "exibidas = gravadas");
+  assert.equal(r.tally.persistedNew + r.tally.skippedByLimit, 7, "7 pessoas distintas: gravadas + não gravadas pelo limite");
 });

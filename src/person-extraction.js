@@ -16,7 +16,9 @@ export const FUNCTIONS = {
   purchasing_head: { pt: "gerente de compras", en: "purchasing manager", es: "jefe de compras", purchasing: true },
   purchasing: { pt: "compras", en: "purchasing", es: "compras", purchasing: true },
   // Em trading, quem negocia a commodity (compra na origem e vende) é pertinente à compra.
-  trader: { pt: "trader (compra e venda da commodity)", en: "trader (buys and sells the commodity)", es: "trader (compra y venta de la commodity)", purchasing: true },
+  // Cargo de trader sustenta atuação comercial com a commodity; não diz se a pessoa compra, vende ou faz os dois
+  // (revisão de 2026-10-27): responsabilidade por compras fica não confirmada até haver fundamento explícito.
+  trader: { pt: "trader (atuação comercial com a commodity; compra não confirmada)", en: "trader (commercial role in the commodity; purchasing not confirmed)", es: "trader (actuación comercial con la commodity; compra no confirmada)", purchasing: false, commercial: true },
   raw_materials: { pt: "compras de matérias-primas", en: "raw materials purchasing", es: "compras de materias primas", purchasing: true },
   import: { pt: "importação", en: "import", es: "importación", purchasing: true },
   category: { pt: "gestão de categoria", en: "category management", es: "gestión de categoría", purchasing: true },
@@ -63,13 +65,14 @@ export function normalizeTitle(raw) {
   const hit = TITLE_RULES.find(([, re]) => re.test(t));
   if (!hit) return { function: null, pt: "cargo publicado na fonte sem tradução segura (função não confirmada)", en: "published title, no safe translation (function not confirmed)", es: "cargo publicado sin traducción segura (función no confirmada)", purchasing: false, confirmed: false };
   const f = FUNCTIONS[hit[0]];
-  return { function: hit[0], pt: f.pt, en: f.en, es: f.es, purchasing: f.purchasing, confirmed: true };
+  return { function: hit[0], pt: f.pt, en: f.en, es: f.es, purchasing: f.purchasing, commercial: !!f.commercial, confirmed: true };
 }
 // Relação com a commodity a partir do cargo e da linha (nunca de outra commodity).
 export function commodityScope(text, commodity, fn) {
   const t = String(text ?? "");
-  if (!FUNCTIONS[fn]?.purchasing) return { scope: "not_purchasing", pt: "sem função de compras comprovada" };
-  if (commodity && commodityRe(commodity)?.test(t)) return { scope: "declared", pt: "compras desta commodity declaradas na fonte" };
+  const commercialOnly = !FUNCTIONS[fn]?.purchasing && (FUNCTIONS[fn]?.commercial || fn === "commercial");
+  if (!FUNCTIONS[fn]?.purchasing && !commercialOnly) return { scope: "not_purchasing", pt: "sem função de compras comprovada" };
+  if (commodity && commodityRe(commodity)?.test(t)) return { scope: "declared", pt: commercialOnly ? "atuação comercial com esta commodity declarada na fonte" : "compras desta commodity declaradas na fonte" };
   if (OTHER_CATEGORY.test(t)) return { scope: "other_category", pt: "compras de outra categoria (não desta commodity)" };
   for (const [other, names] of Object.entries(COMMODITY_NAMES)) if (other !== commodity && commodityRe(other)?.test(t) && !(commodity && commodityRe(commodity)?.test(t))) return { scope: "other_commodity", pt: `compras de outra commodity (${other})`, commodity: other };
   if (RAW.test(t) || fn === "raw_materials") return { scope: "raw_materials", pt: "compras de matérias-primas, sem citar esta commodity (indício)" };
@@ -125,23 +128,28 @@ export function extractPeople(page, { siteHost, commodity }) {
       const key = c.name.toLowerCase();
       if (out.has(key)) continue;
       const norm = normalizeTitle(c.title);
-      // E-mail pessoal publicado junto: parte local com um pedaço do nome, do próprio domínio. Geral fica de fora.
+      // E-mail da pessoa = o publicado na ENTRADA dela (linha do nome e as seguintes, até o próximo nome); o nome no
+      // endereço não basta, e endereço sem o nome vale quando a entrada o associa. Caixa geral ou do setor (info@,
+      // compras@) continua canal da empresa/setor. Outro domínio ou nome de outra pessoa no endereço: conferir.
       const parts = c.name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/\s+/).filter((p) => p.length >= 3 && !PARTICLE.test(p));
-      let email = null, emailNote = null;
-      for (const e of block.matchAll(/([a-z0-9][a-z0-9._%+-]{0,63})@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) {
+      const entry = [line, ...after].join(" \n ");
+      let email = null, emailNote = null, sectorEmail = null;
+      for (const e of entry.matchAll(/([a-z0-9][a-z0-9._%+-]{0,63})@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) {
         const local = e[1].toLowerCase(), dom = e[2].toLowerCase();
-        if (!parts.some((p) => local.includes(p))) continue; // geral ou de outra pessoa
-        if (dom === siteHost || dom.endsWith(`.${siteHost}`) || siteHost.endsWith(`.${dom}`)) { email = `${local}@${dom}`; break; }
-        // Domínio diferente, com o nome da pessoa: associação publicada, mas ambígua — fica para revisão.
+        if (SHARED_LOCAL.test(local.replace(/[._-]+/g, " "))) { sectorEmail ??= `${local}@${dom}`; continue; }
+        const own = dom === siteHost || dom.endsWith(`.${siteHost}`) || siteHost.endsWith(`.${dom}`);
+        const named = parts.some((p) => local.includes(p));
         email = `${local}@${dom}`;
-        emailNote = "e-mail com o nome da pessoa em outro domínio: associação publicada, mas ambígua (revisar)";
+        if (!own) emailNote = "e-mail publicado na entrada da pessoa, mas em outro domínio: associação ambígua (conferir)";
+        else if (!named && PERSONAL_LOCAL.test(local)) emailNote = "e-mail na entrada da pessoa com o nome de outra pessoa no endereço: associação ambígua (conferir)";
+        break;
       }
       const phone = /(tel(?:efon|éfono|efone|ephone)?\.?|phone|fon|t\.)\s*:?\s*(\+?\(?\d[\d\s().\/-]{5,22}\d)/i.exec(block)?.[2]?.replace(/[^\d+]/g, "") ?? null;
       out.set(key, {
         name: c.name, titleRaw: c.title.slice(0, 120), context: `${c.title} ${line}`.slice(0, 300), title: norm, ended: ENDED.test(`${c.title} ${line}`),
-        bio: bioOf(after, c.title), bioPurchasing: (norm.function === "other" ? BIO_ROLE : BIO_PURCH).test(bioOf(after, c.title)),
+        ...bioFlags(bioOf(after, c.title), norm.function),
         scope: commodityScope(`${c.title} ${line}`, commodity, norm.function),
-        email, emailNote, phone, url: page.url, lang,
+        email, emailNote, sectorEmail, phone, url: page.url, lang,
       });
     }
   }
@@ -149,12 +157,31 @@ export function extractPeople(page, { siteHost, commodity }) {
 }
 
 // Descrição curta da pessoa na página (as linhas depois do cargo, sem contato): só serve de indício.
-const BIO_PURCH = new RegExp(`(${PURCH})|\\b(handel\\w*|trading|trade[sd]?|h(ä|ae)ndler\\w*|compra\\w*|acquist\\w*|buy\\w*)\\b`, "i");
-// Cargo de outra área (contabilidade, logística): a descrição só conta se disser o papel ("als Coffee Trader", "como comprador").
-const BIO_ROLE = /\b(als|as|como|come|en tant que)\s+(an?\s+)?([\w-]+[\s-])?(trader|eink(ä|ae)ufer\w*|buyer|comprador\w*|compradora|acquirente|acheteu\w*|h(ä|ae)ndler\w*)\b/i;
+// Descrição da pessoa (as linhas depois do cargo, sem contato):
+//  - responsabilidade atual de comprar, dita na fonte ("verantwortlich für den Einkauf", "responsible for purchasing",
+//    "responsável pelas compras", "se encarga de las compras", "è responsabile degli acquisti") → sustentada;
+//  - menção de atuação em compras ("im Einkauf", "Ein- und Verkauf", "buys", "acquista") → indício;
+//  - comércio ou trading ("handelt", "trading", "Händler", "comercializa") → atuação comercial (indício), não compra.
+//  Palavra composta solta ("Einkaufszeitpunkte" dos clientes) não conta. Cargo de outra área só conta se a descrição
+//  disser o papel ("als Coffee Trader", "como comprador").
+const BIO_BUY_RESP = /\b(verantwortlich f(ü|ue)r (den |die )?(eink(ä|ae)ufe?|einkauf|beschaffung)|zust(ä|ae)ndig f(ü|ue)r (den |die )?(einkauf|beschaffung)|leitet den einkauf|responsible for (the )?(purchasing|procurement|sourcing|buying)|in charge of (purchasing|procurement|sourcing|buying)|heads? (the )?(purchasing|procurement)|respons(á|a)vel (pelas?|por|pelo) (compras?|suprimentos|aquisi(ç|c)(õ|o)es)|se encarga de (las )?compras|responsable de (las )?compras|responsabile (degli |del |dell')?(acquisti|approvvigionament\w*)|responsable des achats)/i;
+const BIO_BUY = /\b(im einkauf|ein- und verkauf|einkauf und verkauf|kauft\b[^.]{0,60}\bein\b|beschafft|eink(ä|ae)ufer\w*|buys\b|buying\b|sources\b|sourcing\b|procurement\b|purchasing\b|compra(s)? (de|do|da|dos|das)\b|comprador\w*|acquista\b|acquisti\b|achète\b|achats\b)/i;
+const BIO_TRADE = /\b(handelt\b|handel(s|n)?\b|rohkaffeehandel|trading\b|trader\b|h(ä|ae)ndler\w*|trades?\b|comercializa\w*|negocia\w*|commercia\w*)/i;
+const BIO_ROLE_BUY = /\b(als|as|como|come|en tant que)\s+(an?\s+)?([\w-]+[\s-])?(eink(ä|ae)ufer\w*|buyer|comprador\w*|compradora|acquirente|acheteu\w*)\b/i;
+const BIO_ROLE_TRADE = /\b(als|as|como|come|en tant que)\s+(an?\s+)?([\w-]+[\s-])?(trader|h(ä|ae)ndler\w*|comerciante|negociante)\b/i;
+function bioFlags(bio, fn) {
+  const other = fn === "other";
+  const bioBuyResponsible = !other && BIO_BUY_RESP.test(bio);
+  const bioBuy = bioBuyResponsible || (other ? BIO_ROLE_BUY.test(bio) : BIO_BUY.test(bio));
+  const bioTrade = other ? BIO_ROLE_TRADE.test(bio) : BIO_TRADE.test(bio);
+  return { bio, bioBuy, bioBuyResponsible, bioTrade, bioPurchasing: bioBuy };
+}
 function bioOf(after, title) {
   return after.filter((l) => l !== title && !/@|\btel|\+\d|\d{4,}/i.test(l) && l.split(" ").length >= 6).slice(0, 2).join(" ").slice(0, 400);
 }
+
+const SHARED_LOCAL = /^(info|kontakt|contact\w*|office|mail|hello|hallo|post|team|zentrale|central|service|einkauf|purchasing|procurement|buying|compras?|suprimentos|acquisti|achats?|inkoop|vertrieb|verkauf|sales|vendas?|ventas?|vendite|export|import|orders?|bestellung\w*|logisti\w*|support|admin|buchhaltung|accounting|finance|rechnung\w*|presse|press|jobs?|karriere|career\w*|datenschutz|privacy)(\s|\d|$)/i;
+const PERSONAL_LOCAL = /^[a-zà-ÿ]{1,20}[._-][a-zà-ÿ]{2,25}$/i;
 
 // Páginas de equipe, compras, contato e aviso legal do mesmo domínio.
 const PAGE_RE = /href=["']([^"'#]*(team|equipe|equipo|squadra|staff|mitarbeiter|ansprechpartner|people|persone|personas|ueber-uns|uber-uns|about|chi-siamo|quienes-somos|quem-somos|nosotros|azienda|unternehmen|kontakt|contact|contatt|contacto|contato|einkauf|purchas|procurement|compras|acquisti|achats|lieferanten|fornitori|proveedores|suppliers|fornecedores|impressum|imprint|aviso-legal|note-legali|mentions)[^"'#]*)["']/gi;
@@ -189,8 +216,9 @@ export async function readPeople(website, fetchImpl = fetch, { commodity = null,
     const k = x.name.toLowerCase();
     const cur = people.get(k);
     // Mesma pessoa em duas páginas: fica a leitura de compras (mais específica), e o contato de qualquer uma.
-    if (!cur || (x.title.purchasing && !cur.title.purchasing)) people.set(k, { ...x, email: x.email ?? cur?.email ?? null, emailNote: x.email ? x.emailNote : cur?.emailNote ?? null, phone: x.phone ?? cur?.phone ?? null, bio: x.bio || cur?.bio || "", bioPurchasing: !!(x.bioPurchasing || cur?.bioPurchasing) });
-    else people.set(k, { ...cur, bio: cur.bio || x.bio || "", bioPurchasing: !!(cur.bioPurchasing || x.bioPurchasing), email: cur.email ?? x.email ?? null, phone: cur.phone ?? x.phone ?? null });
+    const flags = (y, z) => ({ bio: y?.bio || z?.bio || "", bioBuy: !!(y?.bioBuy || z?.bioBuy), bioBuyResponsible: !!(y?.bioBuyResponsible || z?.bioBuyResponsible), bioTrade: !!(y?.bioTrade || z?.bioTrade), bioPurchasing: !!(y?.bioBuy || z?.bioBuy), sectorEmail: y?.sectorEmail ?? z?.sectorEmail ?? null });
+    if (!cur || ((x.title.purchasing || x.title.commercial) && !(cur.title.purchasing || cur.title.commercial))) people.set(k, { ...x, email: x.email ?? cur?.email ?? null, emailNote: x.email ? x.emailNote : cur?.emailNote ?? null, phone: x.phone ?? cur?.phone ?? null, ...flags(x, cur) });
+    else people.set(k, { ...cur, email: cur.email ?? x.email ?? null, emailNote: cur.email ? cur.emailNote : x.emailNote ?? null, phone: cur.phone ?? x.phone ?? null, ...flags(cur, x) });
   }
   const textLen = pages.reduce((n, p) => n + (p.text ?? "").length, 0);
   if (!people.size && textLen < 300 && /<script/i.test(home.html)) return { status: "js_required", note: "o site monta o conteúdo por JavaScript, que o Compass não executa: leitura incompleta", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [], requests };

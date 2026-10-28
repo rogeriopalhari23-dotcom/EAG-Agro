@@ -3844,7 +3844,7 @@ function peoplePanel(companyId, productId = null) {
           })
         : null,
       !v.adherence.ok ? text("small", v.adherence.reason) : null,
-      v.automation ? text("small", `Executado pelo Compass: ${v.automation.executed} Pesquisa assistida (você): ${v.automation.assisted}`, "muted") : null,
+      v.automation ? text("small", `Executado pelo Compass: ${v.automation.executed} Pesquisa assistida: ${v.automation.assisted} ${v.automation.unavailable ?? ""}`, "muted") : null,
       r ? text("small", `Última pesquisa: ${r.at.slice(0, 10)} (${r.requests} consultas) · ${r.sources.map((s) => `${PEOPLE_SOURCE[s.kind] ?? s.kind}: ${PEOPLE_STATUS[s.status] ?? s.status}${s.found ? ` (${s.found} pessoa(s))` : ""}${s.note ? ` — ${s.note}` : ""}`).join(" · ")}${r.stale ? " · prazo vencido, pode pesquisar de novo" : ` · nova pesquisa após ${r.refreshAfter.slice(0, 10)}`}`) : text("small", "Ainda não pesquisada."),
       writable() && v.adherence.ok && (!r || r.stale)
         ? button("Pesquisar pessoas nas fontes permitidas", async () => {
