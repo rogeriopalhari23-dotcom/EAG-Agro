@@ -118,7 +118,8 @@ Todos os leitores de site da própria empresa usam a mesma política (`siteTrans
 | --- | --- |
 | Prévia local em modo real (`PREVIEW_REAL=1`) | funciona, pelo transporte que resolve uma vez, recusa endereço não público e conecta ao IP validado |
 | Prévia em demonstração | funciona só com os sites fictícios (transporte simulado) |
-| Worker publicado, `wrangler dev` e qualquer ambiente sem esse transporte | **indisponível**: nada é requisitado, e a tela e o relatório mostram pendência técnica |
+| Worker com `SITE_READER="remote"` e o executor do computador da ponte (`scripts/site-reader.mjs`) | o Worker pede a leitura; o executor a faz com o transporte de IP validado; o resultado é aplicado na chegada. **Comportamento previsto, não verificado no Worker** (`implementation/revisao-2026-10-22/LEITOR-SITES-20261028.md`) |
+| Worker publicado sem `SITE_READER`, `wrangler dev` e qualquer ambiente sem esse transporte | **indisponível**: nada é requisitado, e a tela e o relatório mostram pendência técnica |
 
 **Comportamento previsto no Worker** (não verificado nele):
 - o `fetch` resolve o nome de novo e não mostra o IP conectado;
@@ -129,7 +130,7 @@ Todos os leitores de site da própria empresa usam a mesma política (`siteTrans
 
 A leitura de site indisponível nunca vira "sem pessoas", "sem canal", "CNPJ não publicado" nem "segmento coberto". Resultado guardado sem a capacidade do transporte registrada não é reaproveitado.
 
-**Impacto numa publicação:** no ambiente publicado, o fluxo nacional pelo mapa não cadastra empresas, porque o CNPJ vem do site. **Decisão necessária antes de publicar.** As alternativas e a recomendação estão em `implementation/revisao-2026-10-22/FLUXO-INTEGRADO-20261028.md` §2.
+**Impacto numa publicação:** sem o executor ativo, o fluxo nacional pelo mapa não cadastra empresas no ambiente publicado, porque o CNPJ vem do site. A opção A (executor no computador da ponte) foi implementada localmente. A sequência de publicação, instalação, ativação e reversão está em `implementation/revisao-2026-10-22/LEITOR-SITES-20261028.md` §7 (não executada).
 
 ## Ponte 0.3.1: estados de envio (2026-10-28, só local, não instalada)
 

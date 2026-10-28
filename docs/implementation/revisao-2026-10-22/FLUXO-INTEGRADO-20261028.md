@@ -7,6 +7,8 @@
   - "Demonstração" usa o transporte simulado (só sites fictícios) e não prova o ambiente publicado;
   - "Worker" é o **comportamento previsto**, porque não foi verificado no Worker.
 
+> **Atualização (28/10, local):** a opção A foi implementada: `LEITOR-SITES-20261028.md`. Com o executor do computador da ponte, conciliação, papel comercial, canais, pessoas, aviso legal e oposição voltam a funcionar no modo `SITE_READER=remote`, que é o comportamento previsto no Worker, ainda não verificado nele. Sem o executor ativo, valem as pendências descritas abaixo.
+
 ## 1. Matriz do fluxo
 
 | Etapa | Onde executa | Exige | Produz | Reaproveita | O que realmente impede a próxima |

@@ -4516,3 +4516,30 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Decisão necessária antes de publicar:** a leitura de sites corporativos no Worker. A recomendação é a opção A, pelo computador da ponte; nada foi implementado. Sem ela, o fluxo nacional pelo mapa não cadastra empresas no ambiente publicado.
 - **Continuam abertos:** A7 e os inconclusivos. A1, A3 e A4 seguem encerrados (A3/A4 parciais no Worker, conforme a decisão acima).
 - Nenhuma publicação, produção, migração remota, Brave, gasto, contato, envio real ou alteração da ponte em execução.
+
+## 2026-10-28 — Leitura de sites pelo computador de pesquisa (opção A, só local)
+
+- **Detalhe:** `revisao-2026-10-22/LEITOR-SITES-20261028.md`, com arquitetura, protocolo, segurança, dados, medições, testes e a sequência de instalação e reversão.
+- **Implementado:**
+  - migração 0056 (`site_read_jobs`, `site_reader_state`);
+  - `src/site-reader.js`: pedido, reserva, resultado idempotente, aplicação na chegada, cancelamento na exclusão e no descarte, limpeza diária e situação para a tela;
+  - `src/site-tasks.js`: lista fechada de 5 tarefas;
+  - executor separado da ponte: `scripts/site-reader.mjs` e `scripts/lib/site-reader-cycle.mjs`;
+  - autenticação de serviço generalizada em `src/bridge.js`, com identidade própria do leitor;
+  - leitores integrados: conciliação, papel comercial, canais, pessoas, aviso legal, contatos e oposição;
+  - espera crescente e limitada no motor;
+  - rótulos e situação atual na tela.
+- **Testes:**
+  - `tests/leitura-remota.test.mjs` (9), pelo protocolo real;
+  - `bridge/test/leitor-separado.test.mjs` (1);
+  - tela no Edge local nas fases "aguardando" e "ligado";
+  - roteiros de interface existentes: passaram;
+  - `npm run check`: 727 + 2 + 52, sem falhas.
+- **Medido:**
+  - ocioso: 30 consultas, 31 linhas gravadas;
+  - prospecção nacional: 8 trabalhos e 21 requisições a sites;
+  - reexecução: 0 requisições;
+  - reinício: lido de novo uma vez e aplicado uma vez.
+  - **Custo:** sem assinatura nova, mas com consumo de máquina, rede, D1 e armazenamento.
+- **Ativação:** nada foi ativado. `SITE_READER` não está no `wrangler.jsonc`.
+- Nenhuma publicação, produção, migração remota, alteração da ponte ativa, Brave, gasto, contato ou envio real. A7 e os inconclusivos continuam abertos.
