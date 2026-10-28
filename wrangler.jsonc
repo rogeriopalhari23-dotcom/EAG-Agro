@@ -30,6 +30,9 @@
     "SEND_TRANSPORT": "bridge",
     // BRIDGE_ACCESS_CLIENT_ID (token de serviço da ponte) e BRIDGE_ACCESS_AUD (aplicação do Access só de /api/bridge) são
     // secrets do Worker, gravados pela API na configuração do Access; sem eles as rotas da ponte recusam.
+    // Leitor de sites pelo computador de pesquisa (2026-10-28, só local): ativar exige SITE_READER="remote" aqui e os secrets
+    // SITE_READER_HMAC_KEY, SITE_READER_ACCESS_CLIENT_ID e SITE_READER_ACCESS_AUD (aplicação do Access só de /api/site-reader).
+    // Sem isso, os leitores de site ficam indisponíveis no Worker (pendência técnica). Ver docs/OPERACAO.md.
     "MAILBOX_USER": "rogeriopalhari@eagagro.com",
     "EAG_POSTAL_ADDRESS": "Al. Rio Negro, 503 — Alphaville Industrial, Barueri/SP, Brasil",
     // Validação de Rogério (2026-09-30): texto exato do endereço do rodapé. Sem ele (ou diferente), revisor e aprovação bloqueiam.

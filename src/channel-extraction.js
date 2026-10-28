@@ -134,7 +134,7 @@ export async function readChannels(website, fetchImpl, { subpages = 3 } = {}) {
   if (!robotsAllows(robots, "/")) return { status: "blocked_by_robots", note: "o robots.txt do site não permite a leitura", pages: [], channels: [], excluded: [], requests };
   const home = await fetchPage(`${origin}/`, fetchImpl);
   requests++;
-  if (home.error === "unsafe_site_url") return { status: "redirect_other_domain", note: "o site redireciona para outro domínio (recusado por segurança; pode ser outra entidade)", pages: [{ url: home.url, status: home.status, error: home.error }], channels: [], excluded: [], requests };
+  if (home.error === "unsafe_site_url") return { status: "redirect_other_domain", note: "o site redireciona para outro domínio ou o endereço de destino não é público (recusado por segurança; pode ser outra entidade)", pages: [{ url: home.url, status: home.status, error: home.error }], channels: [], excluded: [], requests };
   if (home.status === 0) return { status: "unavailable", note: `site sem resposta (${home.error ?? "erro de rede"})`, pages: [{ url: home.url, status: 0, error: home.error }], channels: [], excluded: [], requests };
   if ([401, 403, 429, 503].includes(home.status)) return { status: "blocked", note: `site recusou a leitura (HTTP ${home.status})`, pages: [{ url: home.url, status: home.status }], channels: [], excluded: [], requests };
   if (home.status >= 400 || !home.html) return { status: "unavailable", note: `página inicial indisponível (HTTP ${home.status})`, pages: [{ url: home.url, status: home.status }], channels: [], excluded: [], requests };

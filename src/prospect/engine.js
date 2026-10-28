@@ -12,6 +12,18 @@ import { provenanceHeaders } from "../provenance.js";
 import { DEFAULT_PROFILE, POLICY_TEMPLATE, uncoveredLimitations, AMENDMENT } from "./defaults.js";
 import { readCompanySite } from "./site.js";
 import { siteTransport, hostOf, withScheme, NO_SITE_TRANSPORT } from "../site-verification.js";
+import { siteRead, siteCapability } from "../site-reader.js";
+// Espera pelo computador de pesquisa (executor de leitura, src/site-reader.js): intervalos crescentes e prazo máximo,
+// sem consulta contínua; vencido o prazo, a etapa segue com a pendência registrada (o resultado ainda é aplicado na chegada).
+const SITE_WAIT_STEPS_MS = [120_000, 300_000, 900_000, 1_800_000, 3_600_000];
+const SITE_WAIT_MAX_MS = 7 * 86400000;
+function siteWait(ctx, key) {
+  const w = ((ctx.state.siteWait ??= {})[key] ??= { since: ctx.now(), n: 0 });
+  if (Date.parse(ctx.now()) - Date.parse(w.since) > SITE_WAIT_MAX_MS) return null;
+  const ms = SITE_WAIT_STEPS_MS[Math.min(w.n, SITE_WAIT_STEPS_MS.length - 1)];
+  w.n++;
+  return { waitFor: "site_reader", waitMs: ms };
+}
 import { commodityLabelOf } from "../catalog-names.js";
 import { fetchAbicRoasters } from "../adapters/abic.js";
 import { nationalSources, foreignSources, inventory } from "../sources-applicable.js";
@@ -565,12 +577,14 @@ async function peopleStep(ctx, { searchId = null, companyIds = [] }) {
   st.added += r.data.added ?? 0;
   st.failed = (st.failed ?? 0) + (r.data.failed ?? 0);
   st.sitePending = (st.sitePending ?? 0) + (r.data.sitePending ?? 0);
+  st.siteWaiting = (st.siteWaiting ?? 0) + (r.data.siteWaiting ?? 0);
   if (r.data.remaining && st.rounds < PEOPLE_ROUNDS_MAX) return { waitFor: "people", waitMs: 5_000 };
   if (!st.searchDone) { st.searchDone = true; if (!st.listDone) return { waitFor: "people", waitMs: 1_000 }; }
   else st.listDone = true;
   st.done = true;
-  noteSiteGap(ctx, "people", st.sitePending ?? 0);
-  const gaps = [st.failed ? `${st.failed} com falha de fonte (nova tentativa na próxima pesquisa)` : null, st.sitePending ? `${st.sitePending} sem leitura do site e do aviso legal (pendência técnica: leitura de site indisponível neste ambiente)` : null].filter(Boolean);
+  noteSiteGap(ctx, "people", st.siteWaiting ?? 0, "waiting");
+  noteSiteGap(ctx, "people", (st.sitePending ?? 0) - (st.siteWaiting ?? 0));
+  const gaps = [st.failed ? `${st.failed} com falha de fonte (nova tentativa na próxima pesquisa)` : null, st.siteWaiting ? `${st.siteWaiting} com site ou aviso legal aguardando o computador de pesquisa (aplicados na chegada)` : null, (st.sitePending ?? 0) - (st.siteWaiting ?? 0) > 0 ? `${st.sitePending - st.siteWaiting} sem leitura do site e do aviso legal (pendência técnica: leitura de site indisponível neste ambiente)` : null].filter(Boolean);
   ctx.log("evidence", gaps.length ? "partial" : "ok", `Responsáveis por compras (site oficial, aviso legal obrigatório e quadro societário, lidos pelo Compass): ${st.researched} empresa(s) pesquisada(s)${gaps.length ? ` — ${gaps.join("; ")}` : ""}, ${st.added} pessoa(s) nova(s) para conferência. Pessoa encontrada não é contato pronto: função de compras, alcance da commodity e autoridade ficam com o estado de cada evidência. LinkedIn e busca web só por pesquisa assistida.`);
   return { outcome: "done" };
 }
@@ -595,21 +609,36 @@ async function channelsStep(ctx, scope) {
     return { outcome: "pending" };
   }
   st.researched += r.data.researched ?? 0;
+  st.waiting = (st.waiting ?? 0) + (r.data.waiting ?? 0);
   for (const [k, n] of Object.entries(r.data.byStatus ?? {})) st.byStatus[k] = (st.byStatus[k] ?? 0) + n;
   if (r.data.remaining && st.rounds < CHANNEL_ROUNDS_MAX) return { waitFor: "channels", waitMs: 5_000 };
   st.done = true;
   const b = st.byStatus, incomplete = ["unavailable", "blocked", "blocked_by_robots", "js_required", "redirect_other_domain"].reduce((n, k) => n + (b[k] ?? 0), 0);
-  ctx.log("evidence", incomplete || b.shared_site ? "partial" : "ok", `Canais publicados no site oficial: ${st.researched} empresa(s) lida(s) agora — ${b.ok ?? 0} com canal, ${b.none_found ?? 0} sem canal nas páginas lidas, ${incomplete} com leitura incompleta (pendência), ${b.shared_site ?? 0} com site compartilhado (revisão), ${(b.no_site ?? 0) + (b.invalid_site ?? 0)} sem site oficial. Canal publicado não é validado para envio nem identifica o decisor.`);
+  noteSiteGap(ctx, "channels", st.waiting ?? 0, "waiting");
+  ctx.log("evidence", incomplete || b.shared_site || st.waiting ? "partial" : "ok", `Canais publicados no site oficial: ${st.researched} empresa(s) lida(s) agora${st.waiting ? ` (${st.waiting} aguardando o computador de pesquisa; aplicadas na chegada)` : ""} — ${b.ok ?? 0} com canal, ${b.none_found ?? 0} sem canal nas páginas lidas, ${incomplete} com leitura incompleta (pendência), ${b.shared_site ?? 0} com site compartilhado (revisão), ${(b.no_site ?? 0) + (b.invalid_site ?? 0)} sem site oficial. Canal publicado não é validado para envio nem identifica o decisor.`);
   return { outcome: incomplete ? "partial" : "done" };
 }
 
 // ---------------------------------------------------------------- pendência técnica (leitura de sites)
 // Leitura de site sem transporte seguro neste ambiente: registrada por etapa no estado do job e mostrada UMA vez no
 // relatório, como pendência técnica (não se resolve por aprovação), nunca como ausência de CNPJ, canal, pessoa ou papel.
-const noteSiteGap = (ctx, part, n) => { if (n) (ctx.state.siteGap ??= {})[part] = (ctx.state.siteGap[part] ?? 0) + n; };
+const noteSiteGap = (ctx, part, n, kind = "unavailable") => {
+  if (!n) return;
+  (ctx.state.siteGap ??= {})[part] = (ctx.state.siteGap[part] ?? 0) + n;
+  if (kind === "waiting") ctx.state.siteGap.waiting = true;
+};
 function siteGapSummary(state) {
   const g = state.siteGap;
   if (!g) return null;
+  if (g.waiting) {
+    const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata para conciliar o CNPJ` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s)` : null].filter(Boolean);
+    return {
+      parts,
+      waiting: true,
+      note: "Leituras de sites aguardando o computador de pesquisa: os resultados são aplicados sozinhos quando ele as fizer. Não depende de aprovação.",
+      action: "Deixar o computador de pesquisa ligado e conectado; nada a aprovar",
+    };
+  }
   const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata sem CNPJ conciliado` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s) pelo site` : null].filter(Boolean);
   return {
     parts,
@@ -641,7 +670,13 @@ async function readRoles(ctx) {
     else ctx.log("accept", "pending", `Perfis do diretório: ${errText(v)}. O papel dessas empresas fica desconhecido até a leitura.`);
   }
   const r = await ctx.call(`/api/foreign-searches/${state.searchId}/discovery/roles`, "POST", { limit: 25 });
-  if (ok(r) && r.data.pending) {
+  if (ok(r) && r.data.waiting) {
+    // Aguardando o computador de pesquisa: espera limitada (as leituras são aplicadas na chegada); vencido o prazo, segue.
+    state.roleRead.rounds--; // espera não conta como rodada de leitura
+    const w = siteWait(ctx, "roles");
+    if (w) return w;
+    noteSiteGap(ctx, "roles", r.data.waiting, "waiting");
+  } else if (ok(r) && r.data.pending) {
     // Sem transporte seguro: nenhuma rodada a mais muda isso (sem repetir); pendência técnica registrada uma vez.
     if (!state.roleRead.sitePending) noteSiteGap(ctx, "roles", r.data.remaining ?? 0);
     state.roleRead.sitePending = r.data.remaining ?? 0;
@@ -838,19 +873,33 @@ const NATIONAL = {
       if (h) namesByHost.set(h, new Set([...(namesByHost.get(h) ?? []), c.name]));
     }
     const transport = siteTransport(env, ctx.deps);
-    // Sem transporte seguro: nenhum site lido nem marcado como lido; pendência técnica (não "CNPJ não publicado").
-    if (!transport) {
+    // Sem transporte seguro nem executor: nenhum site lido nem marcado como lido; pendência técnica (não "CNPJ não publicado").
+    if (!siteCapability(env, ctx.deps)) {
       noteSiteGap(ctx, "conciliate", todo.length);
       ctx.log("conciliate", "pending", `${NO_SITE_TRANSPORT} ${todo.length} site(s) de candidata(s) não lido(s); essas candidatas seguem sem o CNPJ que o site publicaria.`);
       return { outcome: "pending" };
     }
-    for (const [website, c] of batch) {
+    // Com o executor, todos os sites pendentes são pedidos de uma vez (nenhuma leitura no Worker); localmente, em lotes.
+    const list = transport ? batch : todo;
+    const waiting = [];
+    for (const [website, c] of list) {
       const sharedBy = namesByHost.get(hostOf(withScheme(website)))?.size ?? 0;
       if (sharedBy > 1) {
         state.sites[website] = { pages: 0, cnpjs: [], emails: [], pending: `site publicado por ${sharedBy} candidatas diferentes: identidade a conferir, CNPJ não atribuído automaticamente` };
         continue;
       }
-      const r = await readCompanySite(website, transport);
+      let read;
+      try {
+        read = await siteRead(env, ctx.deps, { tenant: ctx.actor.tenant_id, kind: "company_site", args: { website }, subject: { type: "round", id: state.roundId } });
+      } catch {
+        read = { result: await readCompanySite(website, null) }; // endereço recusado: pendência com o motivo, sem leitura
+      }
+      if (read.pending?.state === "refused") read = { result: { pages: [], cnpjs: [], emails: [], pending: read.pending.note } };
+      if (read.pending) {
+        waiting.push(website); // não marcado como lido: volta a ser conferido quando o resultado chegar
+        continue;
+      }
+      const r = read.result;
       state.sites[website] = { pages: r.pages.length, cnpjs: r.cnpjs, emails: r.emails, pending: r.pending ?? null };
       for (const cnpj of r.cnpjs.slice(0, 3)) found.push({ name: c.name, registrationId: cnpj, website, sourceUrl: r.pages[0] });
     }
@@ -858,9 +907,23 @@ const NATIONAL = {
       const res = await ctx.call(`/api/rounds/${state.roundId}/candidates`, "POST", { intake: "automatic", source: "company-site", candidates: found });
       if (!ok(res)) ctx.log("conciliate", "failed", `Registro do CNPJ lido no site recusado: ${errText(res)}`);
     }
-    const read = batch.filter(([w]) => state.sites[w].cnpjs.length).length;
-    ctx.log("conciliate", read ? "ok" : "partial", `Sites lidos: ${batch.length} (CNPJ publicado em ${read}; e-mail geral em ${batch.filter(([w]) => state.sites[w].emails.length).length}). ${batch.filter(([w]) => state.sites[w].pending).map(([w]) => `${new URL(/^https?:/.test(w) ? w : "https://" + w).host}: ${state.sites[w].pending}`).join("; ")}`.trim());
-    if (todo.length > batch.length) return { waitFor: "sites", waitMs: 5_000 };
+    const readNow = list.filter(([w]) => state.sites[w]);
+    if (readNow.length) {
+      const read = readNow.filter(([w]) => state.sites[w].cnpjs.length).length;
+      ctx.log("conciliate", read ? "ok" : "partial", `Sites lidos: ${readNow.length} (CNPJ publicado em ${read}; e-mail geral em ${readNow.filter(([w]) => state.sites[w].emails.length).length}). ${readNow.filter(([w]) => state.sites[w].pending).map(([w]) => `${new URL(/^https?:/.test(w) ? w : "https://" + w).host}: ${state.sites[w].pending}`).join("; ")}`.trim());
+    }
+    if (waiting.length) {
+      const first = !ctx.state.siteWait?.conciliate;
+      const w = siteWait(ctx, "conciliate");
+      if (w) {
+        if (first) ctx.log("conciliate", "waiting", `${waiting.length} site(s) de candidata pedidos ao computador de pesquisa; a conciliação continua quando as leituras voltarem (sem nova consulta enquanto ele estiver desligado).`);
+        return w;
+      }
+      noteSiteGap(ctx, "conciliate", waiting.length, "waiting");
+      ctx.log("conciliate", "pending", `${waiting.length} site(s) ainda sem leitura do computador de pesquisa depois de 7 dias: a prospecção segue; as leituras que chegarem ficam disponíveis para a próxima.`);
+      return { outcome: "pending" };
+    }
+    if (todo.length > list.length) return { waitFor: "sites", waitMs: 5_000 };
     return { outcome: "done" };
   },
   async lookup(ctx) {

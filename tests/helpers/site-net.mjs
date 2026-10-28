@@ -61,3 +61,41 @@ export function plain(sites) {
   return { fetch: f, calls };
 }
 export const hosts = (list) => [...new Set(list.map((c) => (typeof c === "string" ? c.split("/")[0] : c.host)))];
+
+// Transporte seguro REAL servindo as respostas de um fetch simulado (ex.: o mundo simulado da suíte): resolve pelo `dns`
+// (padrão: todo host público), recusa privado antes de conectar e registra cada conexão. Para o executor de leitura nos
+// testes integrados (o Worker nunca usa este transporte).
+export function pinnedVia(fetchImpl, dns = () => ["93.184.215.14"]) {
+  const lookups = [], connections = [];
+  const lookup = async (host) => {
+    lookups.push(host);
+    const a = typeof dns === "function" ? dns(host) : dns[host];
+    if (!a) throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+    return a.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+  };
+  const request = (url, options, cb) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    req.end = () =>
+      options.lookup(url.hostname, {}, async (err, address) => {
+        if (err) return req.emit("error", err);
+        connections.push({ host: url.hostname, path: url.pathname, address });
+        let r;
+        try {
+          r = (await fetchImpl(url.href, { redirect: "manual" })) ?? new Response("", { status: 404 });
+        } catch (e) {
+          return req.emit("error", e);
+        }
+        const res = new EventEmitter();
+        res.statusCode = r.status;
+        res.headers = Object.fromEntries(r.headers);
+        res.destroy = () => {};
+        cb(res);
+        const body = Buffer.from(await r.arrayBuffer());
+        if (body.length) res.emit("data", body);
+        res.emit("end");
+      });
+    return req;
+  };
+  return { fetch: createPublicSiteFetch({ lookup, request }), lookups, connections };
+}

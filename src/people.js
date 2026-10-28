@@ -15,19 +15,24 @@ import { validTimezone } from "./parameter-registry.js";
 import { impressumPeople, brasilApiCnpj, PEOPLE_REFRESH_DAYS } from "./adapters/people.js";
 import { AdapterError } from "./adapters/errors.js";
 import { productFor, productLinkStatement, productLinks } from "./contact-products.js";
-import { readPeople, normalizeTitle } from "./person-extraction.js";
+import { normalizeTitle } from "./person-extraction.js";
 import { evidenceRows, personReading, LEVEL_LABEL, DIMENSION_LABEL } from "./buyer-research.js";
 import { officialSite } from "./company-channels.js";
-import { siteTransport, hostOf, withScheme, transportCapability, reusableCapability, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
+import { hostOf, withScheme, reusableCapability, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
+import { siteRead, siteCapability } from "./site-reader.js";
 // Fontes lidas em site corporativo: só reaproveitadas com capacidade de transporte compatível. Fonte que não leu nada
 // (sem site, site compartilhado ou inválido, oposição) não depende do transporte.
 const SITE_SOURCES = new Set(["impressum", "company_site"]);
 const NOTHING_READ = new Set(["skipped", "shared_site", "invalid_site"]);
-const siteSourceReusable = (x, current) => NOTHING_READ.has(x.status) || (x.status !== NO_SITE_TRANSPORT_STATUS && reusableCapability(x.capability, current));
+const SITE_PENDING = new Set([NO_SITE_TRANSPORT_STATUS, "waiting_reader", "reader_refused"]);
+const WAITING = new Set(["waiting_reader"]);
+const siteSourceReusable = (x, current) => NOTHING_READ.has(x.status) || (!WAITING.has(x.status) && x.status !== NO_SITE_TRANSPORT_STATUS && x.status !== "reader_refused" && reusableCapability(x.capability, current));
 // Releitura de site só com condição concreta: há transporte seguro AGORA e a fonte de site falta ou não é reaproveitável.
 // Sem transporte, nada melhor é possível: a pesquisa segue o prazo das fontes que responderam (sem repetir a cada lote).
-export function siteReadDue(prevSources, website, current, kind = "company_site") {
+export function siteReadDue(prevSources, website, current, kind = "company_site", { arrived = false } = {}) {
   if (!current || !website) return false;
+  // Aguardando o executor: só volta a ler quando o resultado chega (arrived), sem nova consulta a cada lote.
+  if (!arrived && prevSources.some((x) => x.kind === kind && WAITING.has(x.status))) return false;
   const has = prevSources.some((x) => x.kind === kind);
   return (kind === "company_site" && !has) || prevSources.some((x) => x.kind === kind && !siteSourceReusable(x, current));
 }
@@ -116,13 +121,23 @@ export async function cachedImpressum(env, origin, at, current) {
   const payload = JSON.parse(await decryptPii(r.result_json, env));
   return usableImpressum(payload, origin, current) ? { ...payload, checkedAt: r.checked_at, fromCache: true } : null;
 }
-export async function impressumWithCache(env, website, at, f) {
+// deps: transporte local (prévia) ou executor autorizado (src/site-reader.js). subject: quem pediu (empresa ou busca).
+export async function impressumWithCache(env, website, at, deps, { tenant, subject }) {
   const origin = siteOrigin(website);
-  const hit = origin && (await cachedImpressum(env, origin, at, transportCapability(f)));
+  const current = siteCapability(env, deps);
+  const hit = origin && (await cachedImpressum(env, origin, at, current));
   // Leitura anterior a 2026-10-27 não guardou a oposição declarada: lida de novo uma vez para não perdê-la.
   if (hit && Array.isArray(hit.objections)) return { result: { ...hit, requests: 0 }, stmt: null };
-  const r = await impressumPeople(website, f);
-  const payload = { reader: IMPRESSUM_READER, capability: transportCapability(f), status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, note: r.note ?? null, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
+  let read;
+  try {
+    read = await siteRead(env, deps, { tenant, kind: "impressum", args: { website }, subject });
+  } catch {
+    read = { result: await impressumPeople(website, null), capability: null };
+  }
+  // Pendente (sem executor, aguardando ou impedida): nada foi lido; nada é guardado.
+  if (read.pending) return { result: { status: read.pending.status, note: read.pending.note, url: origin, people: [], objections: [], requests: 0, checkedAt: at, fromCache: false }, stmt: null, pending: read.pending };
+  const r = read.result;
+  const payload = { reader: IMPRESSUM_READER, capability: read.capability, status: r.status, httpStatus: r.httpStatus ?? null, url: r.url, note: r.note ?? null, people: r.people ?? [], email: r.email ?? null, phone: r.phone ?? null, objections: r.objections ?? [], requests: r.requests };
   // Ambiente sem transporte seguro: nada foi lido; nada é guardado (outro ambiente pode ler).
   if (r.status === "unavailable_here") return { result: { ...payload, checkedAt: at, fromCache: false }, stmt: null };
   // Resultado sem aviso legal lido (inacessível ou não achado) expira em 7 dias para nova tentativa; lido, 180 dias.
@@ -136,10 +151,10 @@ export async function impressumWithCache(env, website, at, f) {
 }
 
 async function findPeople(c, unit, deps, env, at, { siteOnly = false, commodities = [] } = {}) {
-  // f: API oficial (BrasilAPI), contrato próprio. t: leitores de site corporativo, só pelo transporte seguro.
+  // f: API oficial (BrasilAPI), contrato próprio. Leitores de site corporativo: só transporte seguro local ou o executor
+  // autorizado (src/site-reader.js).
   const f = deps.fetch ?? fetch;
-  const t = siteTransport(env, deps);
-  const capability = transportCapability(t);
+  const subject = { type: "company", id: c.id };
   const out = [];
   if (!siteOnly && (c.country_code === "BR" || unit)) {
     const cnpj = unit?.cnpj ?? null;
@@ -156,19 +171,23 @@ async function findPeople(c, unit, deps, env, at, { siteOnly = false, commoditie
     const shared = h && (await s(env, "SELECT id,website FROM companies WHERE tenant_id=? AND id<>? AND website IS NOT NULL", c.tenant_id, c.id).all()).results.some((o) => hostOf(withScheme(o.website)) === h);
     if (shared) out.push({ kind: "impressum", status: "shared_site", requests: 0, url: null, people: [], objections: [], note: "o mesmo site está registrado em outra empresa cadastrada: aviso legal do grupo não é atribuído automaticamente" });
     else {
-      const { result, stmt } = await impressumWithCache(env, c.website, at, t);
+      const { result, stmt, pending } = await impressumWithCache(env, c.website, at, deps, { tenant: c.tenant_id, subject });
       if (stmt) deps.cacheStmts = [...(deps.cacheStmts ?? []), stmt];
-      out.push({ kind: "impressum", ...result, capability: result.status === NO_SITE_TRANSPORT_STATUS ? null : result.capability ?? capability });
+      out.push({ kind: "impressum", ...result, capability: pending ? null : result.capability ?? null });
     }
   }
   // Site oficial da empresa, em qualquer país (2026-10-27): equipe, compras, contato e aviso legal; só pessoa com cargo
   // publicado ao lado do nome (src/person-extraction.js).
   const site = officialSite(c.website);
   const stopAtLegalNotice = out.some((x) => (x.objections ?? []).some((o) => o.activities.includes("data_use") && (o.subjects.includes("company") || o.subjects.includes("persons_on_site"))));
+  // Aviso legal ainda aguardando o executor: o site não é pedido antes (a oposição do aviso legal interrompe a coleta).
+  const impressumWaiting = out.some((x) => x.kind === "impressum" && ["waiting_reader"].includes(x.status));
   if (site && stopAtLegalNotice) out.push({ kind: "company_site", status: "skipped", note: "não lido para pessoas: o aviso legal declara oposição ao uso comercial dos dados" });
+  else if (site && impressumWaiting) out.push({ kind: "company_site", status: "waiting_reader", note: "aguarda a leitura do aviso legal (a oposição declarada nele interrompe a coleta)", url: site, people: [], objections: [], requests: 0, capability: null });
   else if (site) {
-    const r = await readPeople(site, t, { commodity: commodities[0] ?? null });
-    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, citedPeople: r.citedPeople ?? [], pages: r.pages, objections: r.objections ?? [], capability: r.status === NO_SITE_TRANSPORT_STATUS ? null : capability });
+    const read = await siteRead(env, deps, { tenant: c.tenant_id, kind: "people_site", args: { site, commodity: commodities[0] ?? null }, subject });
+    const r = read.pending ? { status: read.pending.status, note: read.pending.note, pages: [], people: [], requests: 0 } : read.result;
+    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, citedPeople: r.citedPeople ?? [], pages: r.pages, objections: r.objections ?? [], capability: read.pending ? null : read.capability });
   } else out.push({ kind: "company_site", status: "skipped", note: c.website ? "O site registrado não é um site de empresa utilizável." : "Empresa sem site oficial registrado." });
   return out;
 }
@@ -194,9 +213,10 @@ async function research(env, actor, rid, c, deps) {
   const prevSources = prev ? JSON.parse(prev.sources_json) : [];
   // Pesquisa válida: reaproveitada. Exceções: a leitura do site oficial (nova em 2026-10-27) ainda não feita, e fonte de
   // site sem capacidade reaproveitável (lida pelo fetch comum, sem transporte seguro ou por outro transporte): lida de novo.
-  const current = transportCapability(siteTransport(env, deps));
-  const siteMissing = siteReadDue(prevSources, c.website, current);
-  const fresh = !!(prev && prev.refresh_after > at && !siteReadDue(prevSources, c.website, current, "impressum"));
+  const current = siteCapability(env, deps);
+  const arrived = { arrived: !!deps.arrived };
+  const siteMissing = siteReadDue(prevSources, c.website, current, "company_site", arrived);
+  const fresh = !!(prev && prev.refresh_after > at && !siteReadDue(prevSources, c.website, current, "impressum", arrived));
   if (fresh && !siteMissing) return { companyId: c.id, reused: true, researchedAt: prev.researched_at, refreshAfter: prev.refresh_after, sources: prevSources, added: 0 };
   const siteOnly = fresh && siteMissing;
   const adh = await adherence(env, actor.tenant_id, c.id);
@@ -370,8 +390,9 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
     ).first()
   ).n;
   const failed = results.filter((r) => r.error).length, skipped = results.filter((r) => r.skipped).length;
-  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => x.status === NO_SITE_TRANSPORT_STATUS)).length;
-  return { researched: results.length - failed - skipped, failed, skipped, sitePending, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining };
+  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => SITE_PENDING.has(x.status))).length;
+  const siteWaiting = results.filter((r) => (r.sources ?? []).some((x) => x.status === "waiting_reader")).length;
+  return { researched: results.length - failed - skipped, failed, skipped, sitePending, siteWaiting, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining };
 }
 
 // POST /api/people/research-batch { companyIds, limit } — lote das empresas cadastradas pela rodada ou reaproveitadas
@@ -382,7 +403,7 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
   const limit = Math.min(Math.max(Number(i.limit) || BATCH, 1), 10);
   const at = deps.now ?? now();
   const ids = [...new Set((Array.isArray(i.companyIds) ? i.companyIds : []).map(String))].slice(0, 500);
-  const current = transportCapability(siteTransport(env, deps));
+  const current = siteCapability(env, deps);
   const due = [];
   for (const id of ids) {
     const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
@@ -403,8 +424,9 @@ export async function researchCompaniesBatch(request, env, actor, rid, deps = {}
   }
   // Contagem honesta: pesquisada, com falha, ignorada (sem aderência ou oposição) e com fonte de site pendente.
   const failed = results.filter((r) => r.error).length, skipped = results.filter((r) => r.skipped).length;
-  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => x.status === NO_SITE_TRANSPORT_STATUS)).length;
-  return { researched: results.length - failed - skipped, failed, skipped, sitePending, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
+  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => SITE_PENDING.has(x.status))).length;
+  const siteWaiting = results.filter((r) => (r.sources ?? []).some((x) => x.status === "waiting_reader")).length;
+  return { researched: results.length - failed - skipped, failed, skipped, sitePending, siteWaiting, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining: Math.max(due.length - limit, 0) };
 }
 
 // Links de pesquisa assistida (a pessoa abre e registra o que confirmar). Nenhuma chamada automática ao LinkedIn.
@@ -681,4 +703,13 @@ export async function addChannel(request, env, actor, rid, companyId) {
     auditStatement(env, actor, rid, "contact.channel_added", "contact", id, { companyId: c.id, suppressed }),
   ]);
   return { contactId: id, suppressed };
+}
+
+// Resultado do executor de leitura chegou (aviso legal ou site oficial): refaz a pesquisa da empresa pelo caminho de
+// sempre (aderência, oposição, descarte e exclusão conferidos agora). Empresa removida ou descartada: nada é feito.
+export async function researchAfterSiteRead(env, actor, rid, companyId) {
+  const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
+  if (!c || c.pipeline_status === "inactive") return false;
+  await research(env, actor, rid, c, { arrived: true });
+  return true;
 }

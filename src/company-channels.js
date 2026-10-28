@@ -12,7 +12,8 @@ import { statement as s, commit, company, auditStatement, now } from "./store.js
 import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { publicSiteUrl } from "./public-site-url.js";
 import { classifyResult } from "./adapters/brave.js";
-import { siteTransport, transportCapability, reusableCapability, NO_SITE_TRANSPORT, NO_SITE_TRANSPORT_STATUS } from "./site-verification.js";
+import { reusableCapability, NO_SITE_TRANSPORT } from "./site-verification.js";
+import { siteRead, siteCapability, siteReadOutstanding } from "./site-reader.js";
 import { readChannels, PURPOSES, KIND_LABEL, purposeBasis, channelStatus, RESEARCH_LABEL } from "./channel-extraction.js";
 import { recordObjections, objectionsFor, dataUseBlocked } from "./objections.js";
 
@@ -40,8 +41,8 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
   const tenant = actor.tenant_id;
   const site = officialSite(c.website);
   const prev = await s(env, "SELECT * FROM channel_research WHERE tenant_id=? AND company_id=?", tenant, c.id).first();
-  const transport = siteTransport(env, deps);
-  const capability = transportCapability(transport);
+  // Transporte seguro local (prévia) ou executor autorizado (src/site-reader.js).
+  let capability = siteCapability(env, deps);
   // Leitura anterior só é reaproveitada se as páginas lidas registram capacidade de transporte compatível (IP validado ou a
   // mesma do transporte atual). Sem página lida (sem site, inválido, compartilhado), nada depende do transporte.
   const trusted = (row) => JSON.parse(row.pages_json || "[]").every((pg) => reusableCapability(pg.transport, capability));
@@ -54,11 +55,16 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
     const others = (await s(env, "SELECT id,website FROM companies WHERE tenant_id=? AND id<>? AND website IS NOT NULL", tenant, c.id).all()).results.filter((o) => hostOf(o.website) === h);
     r = others.length
       ? { status: "shared_site", note: `o mesmo site está registrado em ${others.length} outra(s) empresa(s) cadastrada(s): canal do grupo não é atribuído automaticamente a cada uma`, pages: [], channels: [], excluded: [], requests: 0 }
-      : await readChannels(site, transport);
+      : null;
+    if (!r) {
+      const read = await siteRead(env, deps, { tenant, kind: "channels", args: { site }, subject: { type: "company", id: c.id } });
+      // Sem transporte, aguardando o executor ou leitura impedida: nada é gravado (nem situação nova, nem canal) —
+      // pendência técnica, não "sem canal". Na chegada do resultado, esta função roda de novo (researchChannelsAfterSiteRead).
+      if (read.pending) return { companyId: c.id, status: read.pending.status, pending: true, state: read.pending.state, reused: false, added: 0, updated: 0, missing: 0, requests: 0, note: read.pending.note };
+      r = read.result;
+      capability = read.capability;
+    }
   }
-  // Sem transporte seguro: nada foi lido; nada é gravado (nem situação nova, nem canal) — pendência técnica, não "sem canal".
-  if (r.status === NO_SITE_TRANSPORT_STATUS)
-    return { companyId: c.id, status: NO_SITE_TRANSPORT_STATUS, pending: true, reused: false, added: 0, updated: 0, missing: 0, requests: 0, note: NO_SITE_TRANSPORT };
   r.pages = (r.pages ?? []).map((pg) => ({ ...pg, transport: capability }));
   if (r.objections?.length || (r.pages ?? []).length)
     await recordObjections(env, actor, rid, c, r.objections ?? [], { okUrls: (r.pages ?? []).filter((p) => p.status === 200).map((p) => p.url), at });
@@ -135,8 +141,9 @@ export async function researchBatch(request, env, actor, rid, deps = {}) {
     if (c && !c.website) await commit(env, [s(env, "UPDATE companies SET website=?,updated_at=? WHERE id=? AND website IS NULL", site, at, id), auditStatement(env, actor, rid, "company.website_set", "company", id, { website: site, basis })]);
   }
   ids = [...new Set(ids)];
+  let waiting = 0;
   // Sem transporte seguro: nenhuma leitura possível; encerra na hora, como pendência técnica (sem rodadas repetidas).
-  if (ids.length && !siteTransport(env, deps)) return { researched: 0, remaining: 0, pending: NO_SITE_TRANSPORT, pendingCompanies: ids.length, results: [], byStatus: {} };
+  if (ids.length && !siteCapability(env, deps)) return { researched: 0, remaining: 0, pending: NO_SITE_TRANSPORT, pendingCompanies: ids.length, results: [], byStatus: {} };
   const todo = [];
   for (const id of ids) {
     const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, id).first();
@@ -144,11 +151,14 @@ export async function researchBatch(request, env, actor, rid, deps = {}) {
     const prev = await s(env, "SELECT origin,refresh_after FROM channel_research WHERE tenant_id=? AND company_id=?", actor.tenant_id, id).first();
     if (prev && prev.refresh_after > at && (prev.origin ?? null) === (officialSite(c.website) ?? null)) continue;
     if (dataUseBlocked(await objectionsFor(env, actor.tenant_id, id)).company) continue;
+    if (await siteReadOutstanding(env, actor.tenant_id, id, "channels")) { waiting++; continue; }
     todo.push(c);
   }
   const results = [];
   for (const c of todo.slice(0, limit)) results.push(await researchChannels(env, actor, rid, c, deps));
-  return { researched: results.length, remaining: Math.max(todo.length - limit, 0), results, byStatus: results.reduce((m, r) => ((m[r.status] = (m[r.status] ?? 0) + 1), m), {}) };
+  waiting += results.filter((r) => r.pending).length;
+  const done = results.filter((r) => !r.pending);
+  return { researched: done.length, remaining: Math.max(todo.length - limit, 0), waiting, results, byStatus: done.reduce((m, r) => ((m[r.status] = (m[r.status] ?? 0) + 1), m), {}) };
 }
 
 // Visão da empresa: canais publicados, canais registrados, divergências, pendência e situação. Sem dados de envio.
@@ -181,7 +191,7 @@ export async function channelsView(env, tenant, companyId) {
     status, research: research ? { status: research.status, label: RESEARCH_LABEL[research.status], note: research.note, site: research.origin, checkedAt: research.checked_at, refreshAfter: research.refresh_after, pages: JSON.parse(research.pages_json), requests: research.requests } : null,
     channels, registered: reg, divergences,
     // A tela só oferece a leitura quando ela é possível neste ambiente; senão mostra o motivo (pendência técnica).
-    siteReading: siteTransport(env) ? { available: true } : { available: false, note: NO_SITE_TRANSPORT },
+    siteReading: siteCapability(env) ? { available: true } : { available: false, note: NO_SITE_TRANSPORT },
     excluded: { otherEntity: excluded.filter((e) => e.reason === "other_entity").length, personal: excluded.filter((e) => e.reason === "personal").length },
     pending: research && !["ok", "none_found"].includes(research.status) ? `${RESEARCH_LABEL[research.status]}${research.note ? `: ${research.note}` : ""}` : null,
     notice: "Canal publicado no site não está validado para envio e não identifica a pessoa decisora. Canal geral não é canal de compras. Canal da empresa não comprova que atende a esta commodity nem vale para outras unidades ou empresas do grupo.",
@@ -190,4 +200,13 @@ export async function channelsView(env, tenant, companyId) {
 export async function getChannels(env, actor, companyId) {
   const c = await company(env, actor, companyId);
   return { companyId: c.id, ...(await channelsView(env, actor.tenant_id, c.id)) };
+}
+
+// Resultado do executor de leitura chegou: a pesquisa de canais da empresa roda de novo e aplica o resultado, com a
+// oposição e o descarte conferidos agora. Empresa removida ou descartada: nada é feito.
+export async function researchChannelsAfterSiteRead(env, actor, rid, companyId) {
+  const c = await s(env, "SELECT * FROM companies WHERE tenant_id=? AND id=?", actor.tenant_id, companyId).first();
+  if (!c || c.pipeline_status === "inactive") return false;
+  await researchChannels(env, actor, rid, c, {});
+  return true;
 }

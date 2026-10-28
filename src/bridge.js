@@ -41,55 +41,65 @@ function equalHex(a, b) {
   return d === 0;
 }
 
-async function verifyServiceToken(request, env) {
+// Identidades de serviço (cada uma com token do Access, audiência e chave HMAC próprios; uma não usa as rotas da outra):
+//  - ponte de e-mail: /api/bridge/*, BRIDGE_ACCESS_CLIENT_ID, BRIDGE_ACCESS_AUD, BRIDGE_HMAC_KEY;
+//  - leitor de sites (src/site-reader.js): /api/site-reader/*, SITE_READER_ACCESS_CLIENT_ID, SITE_READER_ACCESS_AUD,
+//    SITE_READER_HMAC_KEY.
+export const SERVICES = {
+  bridge: { prefix: "bridge", label: "Ponte de e-mail", clientId: "BRIDGE_ACCESS_CLIENT_ID", aud: "BRIDGE_ACCESS_AUD", key: "BRIDGE_HMAC_KEY", what: "da ponte", notConfigured: "Ponte de e-mail não configurada.", forbidden: "Token de serviço inválido para a ponte." },
+  siteReader: { prefix: "site_reader", label: "Leitor de sites", clientId: "SITE_READER_ACCESS_CLIENT_ID", aud: "SITE_READER_ACCESS_AUD", key: "SITE_READER_HMAC_KEY", what: "do leitor de sites", notConfigured: "Leitor de sites não configurado.", forbidden: "Token de serviço inválido para o leitor de sites." },
+};
+
+async function verifyServiceToken(request, env, svc) {
   if (localAuthAllowed(request, env)) return;
   const config = accessConfig(env);
   const token = request.headers.get("cf-access-jwt-assertion");
-  if (!env.BRIDGE_ACCESS_CLIENT_ID || !env.BRIDGE_ACCESS_AUD) fail(503, "bridge_not_configured", "Ponte de e-mail não configurada.");
-  if (!token) fail(401, "bridge_auth_required", "Token de serviço da ponte obrigatório.");
+  if (!env[svc.clientId] || !env[svc.aud]) fail(503, `${svc.prefix}_not_configured`, svc.notConfigured);
+  if (!token) fail(401, `${svc.prefix}_auth_required`, `Token de serviço ${svc.what} obrigatório.`);
   if (!keysets.has(config.issuer))
     keysets.set(config.issuer, createRemoteJWKSet(new URL(`${config.issuer}/cdn-cgi/access/certs`), { timeoutDuration: 5000, cooldownDuration: 30000 }));
   try {
     const { payload } = await jwtVerify(token, keysets.get(config.issuer), {
-      issuer: config.issuer, audience: env.BRIDGE_ACCESS_AUD, algorithms: ["RS256"], requiredClaims: ["exp", "iat", "common_name"], clockTolerance: 5,
+      issuer: config.issuer, audience: env[svc.aud], algorithms: ["RS256"], requiredClaims: ["exp", "iat", "common_name"], clockTolerance: 5,
     });
-    if (payload.common_name !== env.BRIDGE_ACCESS_CLIENT_ID) throw new Error("wrong service token");
+    if (payload.common_name !== env[svc.clientId]) throw new Error("wrong service token");
   } catch {
-    fail(403, "bridge_forbidden", "Token de serviço inválido para a ponte.");
+    fail(403, `${svc.prefix}_forbidden`, svc.forbidden);
   }
 }
 
 // Autentica a chamada e devolve o corpo já lido (a assinatura cobre o corpo exato).
-async function authenticate(request, env, path) {
-  if (!env.BRIDGE_HMAC_KEY) fail(503, "bridge_not_configured", "Ponte de e-mail não configurada.");
-  await verifyServiceToken(request, env);
+export async function authenticateService(request, env, path, svc = SERVICES.bridge) {
+  if (!env[svc.key]) fail(503, `${svc.prefix}_not_configured`, svc.notConfigured);
+  await verifyServiceToken(request, env, svc);
   const body = await request.text();
   if (body.length > MAX_BODY) fail(413, "payload_too_large", "Corpo grande demais.");
   const ts = request.headers.get("x-bridge-timestamp"),
     nonce = request.headers.get("x-bridge-nonce"),
     sig = request.headers.get("x-bridge-signature");
-  if (!ts || !nonce || !sig || !/^[A-Za-z0-9-]{16,80}$/.test(nonce)) fail(401, "bridge_signature_required", "Assinatura da ponte ausente.");
-  if (Math.abs(Date.now() - Number(ts)) > CLOCK_SKEW_MS) fail(401, "bridge_clock_skew", "Carimbo de tempo fora da janela.");
+  if (!ts || !nonce || !sig || !/^[A-Za-z0-9-]{16,80}$/.test(nonce)) fail(401, `${svc.prefix}_signature_required`, `Assinatura ${svc.what} ausente.`);
+  if (Math.abs(Date.now() - Number(ts)) > CLOCK_SKEW_MS) fail(401, `${svc.prefix}_clock_skew`, "Carimbo de tempo fora da janela.");
   let expected;
   try {
-    expected = await signature(env.BRIDGE_HMAC_KEY, request.method, path, ts, nonce, body);
+    expected = await signature(env[svc.key], request.method, path, ts, nonce, body);
   } catch {
     // Diagnóstico sem o valor: comprimento e tipos de caractere presentes.
-    const k = String(env.BRIDGE_HMAC_KEY);
+    const k = String(env[svc.key]);
     const kinds = [[/[A-Za-z0-9]/, "alfanum"], [/[+/=]/, "base64"], [/\s/, "espaco"], [/[^\x20-\x7e]/, "nao-ascii"], [/[^A-Za-z0-9+/=\s]/, "outros"]].filter(([r]) => r.test(k)).map(([, n]) => n);
-    fail(503, "bridge_not_configured", `Chave da ponte inválida no Compass (BRIDGE_HMAC_KEY; comprimento ${k.length}; ${kinds.join(",")}).`);
+    fail(503, `${svc.prefix}_not_configured`, `Chave ${svc.what} inválida no Compass (${svc.key}; comprimento ${k.length}; ${kinds.join(",")}).`);
   }
-  if (!equalHex(sig, expected)) fail(403, "bridge_bad_signature", "Assinatura inválida.");
+  if (!equalHex(sig, expected)) fail(403, `${svc.prefix}_bad_signature`, "Assinatura inválida.");
   const at = now();
   await s(env, "DELETE FROM bridge_nonces WHERE seen_at<?", new Date(Date.now() - 86400000).toISOString()).run();
   const fresh = await s(env, "INSERT INTO bridge_nonces(nonce,seen_at) VALUES (?,?) ON CONFLICT(nonce) DO NOTHING", nonce, at).run();
-  if (!fresh.meta.changes) fail(409, "bridge_replay", "Chamada repetida.");
+  if (!fresh.meta.changes) fail(409, `${svc.prefix}_replay`, "Chamada repetida.");
   try {
     return body ? JSON.parse(body) : {};
   } catch {
     fail(400, "invalid_json", "JSON inválido.");
   }
 }
+const authenticate = (request, env, path) => authenticateService(request, env, path, SERVICES.bridge);
 
 const bridgeActor = (tenant) => ({ id: "system-bridge", tenant_id: tenant, role: "system" });
 const OUTCOMES = new Set(["accepted", "temporary", "permanent", "indeterminate"]);

@@ -11,6 +11,7 @@
 // ANTES do D1. Se o D1 voltar a um ponto anterior, o R2 tem exclusões que o D1 não tem: envio e aprovação param
 // (erasure_reapply_required) até POST /api/erasures/reapply refazer as purgas.
 import { bodyJson, fail, str, requireRole } from "./http.js";
+import { cancelSiteReadsStatements } from "./site-reader.js";
 import { statement as s, commit, auditStatement, now } from "./store.js";
 import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
 import { nameHash, siteOrigin } from "./people.js";
@@ -246,6 +247,9 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     // estado do contato e o hash do nome no tenant (comparação de homônimos). Sai inteira, no mesmo lote: o vínculo é o
     // contact_id do candidato, nunca nome parecido ou domínio. A supressão do e-mail (abaixo) é outro identificador e fica.
     s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_CONTACT}`, tenant, tenant, contactId),
+    // Leituras de pessoas e do aviso legal pedidas ao executor (src/site-reader.js) para a empresa: saem, para que um
+    // resultado antigo não recrie a pessoa excluída ao chegar.
+    ...(company.results[0] ? cancelSiteReadsStatements(env, tenant, { companyId: company.results[0].id, origin: siteOrigin(company.results[0].website), kinds: ["people_site", "impressum"] }) : []),
     s(env, "UPDATE contact_verifications SET source_reference=NULL WHERE tenant_id=? AND contact_id=?", tenant, contactId),
     ...logs.results.map((l) => s(env, "UPDATE send_log SET detail=? WHERE id=?", redactAddresses(l.detail), l.id)),
     ...resolved.results.map((r) => s(env, "UPDATE send_outbox SET resolved_reason=? WHERE id=?", redactAddresses(r.resolved_reason), r.id)),
@@ -448,6 +452,8 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
       tenant, companyId,
     ),
     ...(impressumPurged ? [s(env, "DELETE FROM research_cache WHERE source='impressum' AND external_id=?", origin)] : []),
+    // Leituras de site pedidas ao executor para a empresa (e para o site dela, se não compartilhado): saem.
+    ...cancelSiteReadsStatements(env, tenant, { companyId, origin: impressumShared ? null : origin }),
     s(env, "UPDATE companies SET pipeline_status='inactive',revision=revision+1,updated_at=? WHERE tenant_id=? AND id=?", at, tenant, companyId),
     s(env, "UPDATE send_outbox SET status='cancelled',block_reason='company_discarded',updated_at=? WHERE tenant_id=? AND company_id=? AND status IN ('pending','blocked','waiting_sequence','temp_failed')", at, tenant, companyId),
     s(env, "UPDATE fichas SET status='discarded',status_reason=?,row_version=row_version+1,updated_at=? WHERE tenant_id=? AND company_id=? AND status<>'discarded'", `empresa descartada: ${reason}`, at, tenant, companyId),

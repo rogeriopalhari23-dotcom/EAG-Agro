@@ -3840,7 +3840,7 @@ function channelsPanel(companyId) {
 
 // Responsáveis por compras (2026-10-27): cada dimensão com o estado da evidência; fontes e histórico recolhidos.
 const PEOPLE_SOURCE = { impressum: "aviso legal obrigatório", registry_qsa: "quadro societário (Receita)", company_site: "site oficial", linkedin_manual: "LinkedIn (registro manual)", manual: "registro manual", directory: "diretório profissional" };
-const PEOPLE_STATUS = { ok: "lido", not_found: "lido, sem pessoa com cargo", skipped: "não aplicável", unavailable: "leitura incompleta (site indisponível)", blocked: "leitura incompleta (site recusou)", blocked_by_robots: "leitura não permitida pelo robots.txt", js_required: "leitura incompleta (depende de JavaScript)", redirect_other_domain: "leitura incompleta (redireciona para outro domínio)", invalid_site: "site inválido", inaccessible: "inacessível", unreachable: "leitura incompleta (site inacessível)", unavailable_here: "não lido neste ambiente (pendência técnica, não ausência de pessoas)", other_domain: "não atribuído (aviso legal em outro domínio)", shared_site: "não atribuído (site compartilhado com outra empresa)" };
+const PEOPLE_STATUS = { ok: "lido", not_found: "lido, sem pessoa com cargo", skipped: "não aplicável", unavailable: "leitura incompleta (site indisponível)", blocked: "leitura incompleta (site recusou)", blocked_by_robots: "leitura não permitida pelo robots.txt", js_required: "leitura incompleta (depende de JavaScript)", redirect_other_domain: "leitura incompleta (redireciona para outro domínio)", invalid_site: "site inválido", inaccessible: "inacessível", unreachable: "leitura incompleta (site inacessível)", unavailable_here: "não lido neste ambiente (pendência técnica, não ausência de pessoas)", waiting_reader: "aguardando o computador de pesquisa (aplicado sozinho na chegada)", reader_refused: "leitura impedida pelo computador de pesquisa", other_domain: "não atribuído (aviso legal em outro domínio)", shared_site: "não atribuído (site compartilhado com outra empresa)" };
 const EV_TAG = { confirmed_source: "tag ok", indication: "tag warn", not_confirmed: "tag warn", ended_indication: "tag warn", conflict: "tag bad" };
 function buyerReading(b) {
   const dim = (label, x) => (x ? el("li", {}, `${label}: ${x.summary} `, text("span", x.stateLabel, EV_TAG[x.state] ?? "tag")) : el("li", {}, `${label}: sem evidência`));
@@ -5892,6 +5892,7 @@ const cityItems = (ufOf) => async (q) => {
 // pesquisa vigente) e a tela só acompanha. Nada aqui faz contato, aprova ficha ou envia mensagem.
 // Concluída sem etapas que dependiam da leitura de sites (pendência técnica): não aparece como concluída por inteiro.
 const JOB_DONE_TECHNICAL = ["Concluída com pendência técnica", "warn"];
+const JOB_DONE_WAITING = ["Concluída; leituras de site com o computador de pesquisa", "warn"];
 const JOB_STATUS = {
   queued: ["Na fila", ""],
   running: ["Em andamento", "ok"],
@@ -5908,6 +5909,7 @@ const WAITING_TEXT = {
   source_retry: "fonte indisponível; nova tentativa automática",
   browser_osm: "a busca no mapa precisa deste navegador",
   sites: "lendo os sites das empresas",
+  site_reader: "aguardando o computador de pesquisa ler os sites; retoma sozinha, sem aprovação",
   indicators_queued: "indicadores do país aguardando geração na lista mensal; retoma sozinha",
   indicators_processing: "indicadores do país em processamento; retoma sozinha",
   indicators_limit: "aguardando o limite da fonte de indicadores (uma geração por país por dia ou orçamento diário); retoma sozinha",
@@ -6281,7 +6283,7 @@ async function prospectList(market) {
             "div",
             { class: "row" },
             el("div", {}, text("strong", j.name), text("small", `${j.market === "national" ? "Nacional" : "Internacional"} · ${j.stepLabel}${j.waitingFor ? ` · ${WAITING_TEXT[j.waitingFor] ?? j.waitingFor}` : ""}${j.summary ? ` · ${j.summary.registered} cadastrada(s), ${j.summary.exceptions} exceção(ões)` : ""} · ${fmtDate(j.updatedAt)}`), jobProgress(j)),
-            tag(...(j.status === "done" && j.summary?.technical ? JOB_DONE_TECHNICAL : JOB_STATUS[j.status] ?? [j.status, ""])),
+            tag(...(j.status === "done" && j.summary?.technical ? (j.summary.technical.waiting ? JOB_DONE_WAITING : JOB_DONE_TECHNICAL) : JOB_STATUS[j.status] ?? [j.status, ""])),
             button("Abrir", () => showJob(j.id)),
           ),
         )
@@ -6300,7 +6302,7 @@ async function showJob(id) {
   if (generation !== state.generation) return;
   const node = section(j.name, `${j.market === "national" ? "Prospecção nacional" : "Prospecção internacional"} · iniciada em ${fmtDate(j.createdAt)}`);
   node.dataset.step = "0";
-  const [st, cls] = j.waitingFor === "market_evidence" ? ["Aguardando evidência de mercado", "warn"] : j.status === "done" && j.summary?.technical ? JOB_DONE_TECHNICAL : JOB_STATUS[j.status] ?? [j.status, ""];
+  const [st, cls] = j.waitingFor === "market_evidence" ? ["Aguardando evidência de mercado", "warn"] : j.status === "done" && j.summary?.technical ? (j.summary.technical.waiting ? JOB_DONE_WAITING : JOB_DONE_TECHNICAL) : JOB_STATUS[j.status] ?? [j.status, ""];
   const s = j.summary;
   const notStarted = s?.companySearch === "not_started";
   const item = (k, v, extra) => el("div", {}, text("span", k, "k"), v instanceof Node ? v : text("strong", v), extra ? text("small", extra) : null);
@@ -6314,7 +6316,18 @@ async function showJob(id) {
     el("div", { class: "next" }, el("p", {}, text("strong", "Próxima ação: "), j.decision ? (j.decision.action ? `${j.decision.action.label} (${j.decision.category === "technical" ? "pendência técnica" : j.decision.category === "rule" ? "ação de uma pessoa pela regra vigente" : j.decision.category === "product" ? "característica do produto" : "decisão"}; detalhes abaixo).` : j.decision.message) : s ? s.nextAction : jobActive(j) ? "Aguardar: a prospecção avança sozinha." : "—"), jobProgress(j)),
   );
   node.append(head);
-  if (s?.technical) node.append(el("div", { class: "callout warn" }, text("p", s.technical.note), details("O que não foi lido", el("ul", { class: "plain-list compact-list" }, ...s.technical.parts.map((x) => text("li", x))))));
+  if (s?.technical) {
+    const box = el("div", { class: "callout warn" }, text("p", s.technical.note), details("O que não foi lido", el("ul", { class: "plain-list compact-list" }, ...s.technical.parts.map((x) => text("li", x)))));
+    node.append(box);
+    // O relatório é do momento em que a prospecção terminou: leituras que estavam com o computador de pesquisa podem já
+    // ter chegado. Situação atual (só contagens), para não mostrar espera que já acabou.
+    if (s.technical.waiting)
+      safe(async () => {
+        const st = await api("/api/site-reading/status");
+        if (st.mode === "remote" && !st.pending && !st.running) box.replaceChildren(text("p", "As leituras de site que aguardavam o computador de pesquisa já foram feitas e aplicadas."));
+        else if (st.mode === "remote" && !st.online) box.append(text("small", `Computador de pesquisa sem conexão desde ${st.lastSeen ? fmtDate(st.lastSeen) : "sempre"}; as leituras seguem quando ele voltar.`));
+      });
+  }
   if (j.choice) node.append(el("div", { class: "callout choice-note" }, el("p", {}, text("strong", "Por que esta pesquisa: "), j.choice.reason), j.choice.coverageGaps ? text("p", `Limitação de cobertura: ${j.choice.coverageGaps} outro(s) mercado(s) com comércio oficial registrado com o Brasil não têm fonte de empresas coberta. Continuam listados na pesquisa automática; não é ausência de compradores.`) : null, j.choice.gaps?.length ? details(`Mercados com evidência e sem fonte de empresas (${j.choice.coverageGaps})`, el("ul", { class: "compact-list" }, ...j.choice.gaps.map((g) => el("li", {}, text("strong", g.label), text("span", ` — ${g.evidence}. Cobertura: ${g.coverage}.`))))) : null));
   // Decisão pendente: o que falta e como seguir.
   if (j.decision) {

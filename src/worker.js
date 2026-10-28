@@ -24,6 +24,7 @@ import * as emailValidation from "./email-validation.js";
 import * as fichas from "./fichas.js";
 import { handleUnsubscribe } from "./unsubscribe.js";
 import { handleBridge } from "./bridge.js";
+import { handleSiteReader, purgeSiteReads, siteReaderStatus } from "./site-reader.js";
 import * as sanctions from "./sanctions.js";
 import * as changes from "./changes.js";
 import * as erasure from "./erasure.js";
@@ -78,6 +79,8 @@ async function route(request, env, rid, internalActor = null) {
     return response({ status: "ok", service: "eag-compass", version: VERSION });
   // Ponte de e-mail: identidade própria (token de serviço do Access + assinatura HMAC), só nestas rotas.
   if (path.startsWith("/api/bridge/")) return handleBridge(request, env, path, rid);
+  // Executor de leitura de sites (computador da ponte, processo separado): identidade própria, só estas rotas.
+  if (path.startsWith("/api/site-reader/")) return handleSiteReader(request, env, path, rid);
   const actor = internalActor ? { id: internalActor.id, tenant_id: internalActor.tenant_id, email: internalActor.email, display_name: internalActor.display_name, role: internalActor.role } : await getActor(request, env);
   // Procedência declarada (canal, executor, autorização): registrada com a operação; nunca prova ação humana.
   actor.provenance = readProvenance(request);
@@ -232,6 +235,8 @@ async function route(request, env, rid, internalActor = null) {
   if (path === "/api/prospect/auto" && method === "POST") return response(await prospect.autoStart(request, env, actor, rid), 201);
   if (path === "/api/prospect/connectors" && method === "GET") return response(await prospect.connectors(request, env, actor));
   if (path === "/api/sources/applicable" && method === "POST") return response(await prospect.applicableRoute(request, env, actor));
+  // Situação das leituras de site pelo computador de pesquisa (só contagens e a última conexão; sem conteúdo).
+  if (path === "/api/site-reading/status" && method === "GET") return response(await siteReaderStatus(env, actor.tenant_id));
   if (path === "/api/prospect/jobs" && method === "GET") return response(await prospect.listJobs(env, actor));
   if (path === "/api/prospect/jobs" && method === "POST") return response(await prospect.createJob(request, env, actor, rid), 201);
   const pjb = path.match(/^\/api\/prospect\/jobs\/([0-9a-f-]{36})(?:\/(pause|resume|cancel|skip-browser|browser-osm|run|act))?$/);
@@ -720,6 +725,8 @@ export default {
       await sending.evaluateRamp(env, tenant);
       // Lista mensal: começa no dia configurado, retoma a versão em andamento e varre jobs devidos (P3-T5).
       await tradeList.daily(env, tenant).catch((e) => console.error("trade_list_daily_failed", { code: e?.code ?? e?.details?.code ?? null }));
+      // Resultados de leitura de sites vencidos saem (src/site-reader.js); nada de página é guardado.
+      await purgeSiteReads(env).catch((e) => console.error("site_reads_purge_failed", { message: String(e?.message ?? "").slice(0, 120) }));
     }
     else console.error("scheduled_unknown_cron", { cron: controller.cron });
   },

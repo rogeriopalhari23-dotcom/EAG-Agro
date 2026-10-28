@@ -203,7 +203,7 @@ export async function readPeople(website, fetchImpl, { commodity = null, subpage
   if (!robotsAllows(robots, "/")) return { status: "blocked_by_robots", note: "o robots.txt do site não permite a leitura", pages: [], people: [], requests };
   const home = await fetchPage(`${origin}/`, fetchImpl);
   requests++;
-  if (home.error === "unsafe_site_url") return { status: "redirect_other_domain", note: "o site redireciona para outro domínio (recusado por segurança)", pages: [], people: [], requests };
+  if (home.error === "unsafe_site_url") return { status: "redirect_other_domain", note: "o site redireciona para outro domínio ou o endereço de destino não é público (recusado por segurança)", pages: [], people: [], requests };
   if (home.status === 0) return { status: "unavailable", note: `site sem resposta (${home.error ?? "erro de rede"})`, pages: [], people: [], requests };
   if ([401, 403, 429, 503].includes(home.status)) return { status: "blocked", note: `site recusou a leitura (HTTP ${home.status})`, pages: [], people: [], requests };
   if (home.status >= 400 || !home.html) return { status: "unavailable", note: `página inicial indisponível (HTTP ${home.status})`, pages: [], people: [], requests };

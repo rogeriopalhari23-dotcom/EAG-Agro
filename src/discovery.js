@@ -14,8 +14,8 @@ import { impressumWithCache, cachedImpressum, usableImpressum, siteOrigin, email
 import { decryptPii } from "./crypto.js";
 import { consolidateRoles, mergeSignals, profileClassFor, activitySignal, rolesSummary } from "./commercial-roles.js";
 import { roleStatements, syncAutomatedProfile } from "./company-roles.js";
-import { roleSignalsFromText } from "./role-signals.js";
-import { readSite, siteTransport, transportCapability, reusableCapability, NO_SITE_TRANSPORT } from "./site-verification.js";
+import { reusableCapability, NO_SITE_TRANSPORT } from "./site-verification.js";
+import { siteRead, siteCapability } from "./site-reader.js";
 
 const SYSTEM_ID = "system-discovery";
 const addDays = (iso, d) => new Date(Date.parse(iso) + d * 86400000).toISOString();
@@ -95,7 +95,7 @@ export async function getDiscovery(env, actor, id) {
     }
     const hit = JSON.parse(await decryptPii(row.result_json, env));
     // Leitura anterior ao leitor seguro ou de outro host: não é mostrada como evidência da candidata (revalidar).
-    if (!usableImpressum(hit, siteOrigin(c.website), transportCapability(siteTransport(env)))) {
+    if (!usableImpressum(hit, siteOrigin(c.website), siteCapability(env))) {
       c.contactEvidence = null;
       continue;
     }
@@ -521,33 +521,48 @@ export async function researchCandidateContacts(request, env, actor, rid, id, de
   if (!["DE", "AT", "CH", "LI"].includes(country.iso2)) fail(422, "impressum_not_applicable", "Aviso legal padronizado só existe em DE, AT, CH e LI.");
   const i = await bodyJson(request);
   const limit = Math.min(Math.max(Number(i.limit) || 25, 1), 25);
-  const f = siteTransport(env, deps);
+  return contactsBatch(env, actor, rid, x, limit, deps);
+}
+// Resultado do executor de leitura chegou: o lote da busca roda de novo e aplica o que já estiver pronto.
+export async function contactsAfterSiteRead(env, actor, rid, searchId) {
+  const x = await s(env, "SELECT * FROM foreign_searches WHERE tenant_id=? AND id=? AND status='open'", actor.tenant_id, searchId).first();
+  if (!x) return false;
+  await contactsBatch(env, actor, rid, x, 25, {});
+  return true;
+}
+async function contactsBatch(env, actor, rid, x, limit, deps) {
+  const current = siteCapability(env, deps);
   const at = deps.now?.() ?? now();
   const rows = (await s(env, "SELECT id,name,website FROM discovery_candidates WHERE search_id=? AND status='new' AND website IS NOT NULL ORDER BY name", x.id).all()).results;
-  // Sem transporte seguro: nada é lido nem gravado; pendência técnica (não "sem pessoas").
-  if (!f) return { checked: 0, reusedFromCache: 0, requests: 0, withPeople: 0, remaining: new Set(rows.map((c) => siteOrigin(c.website)).filter(Boolean)).size, pending: NO_SITE_TRANSPORT };
-  let checked = 0, reused = 0, requests = 0, withPeople = 0;
+  // Sem transporte seguro nem executor: nada é lido nem gravado; pendência técnica (não "sem pessoas").
+  if (!current) return { checked: 0, reusedFromCache: 0, requests: 0, withPeople: 0, remaining: new Set(rows.map((c) => siteOrigin(c.website)).filter(Boolean)).size, pending: NO_SITE_TRANSPORT };
+  let checked = 0, reused = 0, requests = 0, withPeople = 0, waiting = 0, waitingNote = null;
   const stmts = [];
   const seen = new Set();
   for (const c of rows) {
     const origin = siteOrigin(c.website);
     if (!origin || seen.has(origin)) continue;
     seen.add(origin);
-    if (await cachedImpressum(env, origin, at, transportCapability(f))) {
+    if (await cachedImpressum(env, origin, at, current)) {
       reused++;
       continue;
     }
     if (checked >= limit) continue;
-    const { result, stmt } = await impressumWithCache(env, c.website, at, f);
+    const { result, stmt, pending: wait } = await impressumWithCache(env, c.website, at, deps, { tenant: actor.tenant_id, subject: { type: "search", id: x.id } });
+    if (wait) {
+      waiting++;
+      waitingNote ??= wait.note;
+      continue;
+    }
     checked++;
     requests += result.requests ?? 0;
     if (result.people?.length) withPeople++;
     if (stmt) stmts.push(stmt);
   }
   const pending = [...new Set(rows.map((c) => siteOrigin(c.website)).filter(Boolean))].length - reused - checked;
-  stmts.push(auditStatement(env, actor, rid, "discovery.contacts_researched", "foreign_search", x.id, { checked, reused, requests, withPeople }));
+  stmts.push(auditStatement(env, actor, rid, "discovery.contacts_researched", "foreign_search", x.id, { checked, reused, requests, withPeople, waiting }));
   await commit(env, stmts);
-  return { checked, reusedFromCache: reused, requests, withPeople, remaining: Math.max(pending, 0) };
+  return { checked, reusedFromCache: reused, requests, withPeople, remaining: Math.max(pending, 0), waiting, ...(waiting ? { pending: waitingNote } : {}) };
 }
 
 // ---------- Papel comercial pelo site da própria empresa (2026-10-27) ----------
@@ -561,16 +576,25 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
   const { x } = await searchOf(env, actor, id, { open: true });
   const i = await bodyJson(request).catch(() => ({}));
   const limit = Math.min(Math.max(Number(i?.limit) || 10, 1), 25);
+  return rolesBatch(env, actor, rid, x, limit, deps);
+}
+// Resultado do executor chegou: o lote de papel comercial da busca aplica o que já estiver pronto.
+export async function readRolesAfterSiteRead(env, actor, rid, searchId) {
+  const x = await s(env, "SELECT * FROM foreign_searches WHERE tenant_id=? AND id=? AND status='open'", actor.tenant_id, searchId).first();
+  if (!x) return false;
+  await rolesBatch(env, actor, rid, x, 25, {});
+  return true;
+}
+async function rolesBatch(env, actor, rid, x, limit, deps) {
   const at = deps.now?.() ?? now();
   const commodity = await commodityOf(env, actor.tenant_id, x);
-  const siteFetch = siteTransport(env, deps);
-  const capability = transportCapability(siteFetch);
+  const capability = siteCapability(env, deps);
   const rows = (await s(env, "SELECT * FROM discovery_candidates WHERE search_id=? AND status IN ('new','accepted') AND website IS NOT NULL ORDER BY status='accepted', name", x.id).all()).results;
   const todo = rows.filter((r) => siteOrigin(r.website) && !candidateSignals(r).read.site);
-  // Sem transporte seguro: nenhuma leitura, nenhum sinal, nenhuma candidata marcada como lida — pendência técnica.
-  if (!siteFetch) return { read: 0, fetchedSites: 0, pages: 0, reusedFromCache: 0, withRoles: 0, remaining: todo.length, pending: NO_SITE_TRANSPORT };
+  // Sem transporte seguro nem executor: nenhuma leitura, nenhum sinal, nenhuma candidata marcada como lida — pendência técnica.
+  if (!capability) return { read: 0, fetchedSites: 0, pages: 0, reusedFromCache: 0, withRoles: 0, remaining: todo.length, pending: NO_SITE_TRANSPORT };
   const batch = todo.slice(0, limit);
-  let fetchedSites = 0, pages = 0, reused = 0, withRoles = 0;
+  let fetchedSites = 0, pages = 0, reused = 0, withRoles = 0, waiting = 0, waitingNote = null;
   const stmts = [];
   for (const c of batch) {
     const origin = siteOrigin(c.website);
@@ -580,13 +604,24 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
     if (hit && !reusableCapability(hit.capability, capability)) hit = null;
     if (hit) reused++;
     else {
-      const read = await readSite(`${origin}/`, siteFetch);
+      // Mesma tarefa do executor (src/site-tasks.js): local (prévia) ou pelo computador de pesquisa.
+      let read;
+      try {
+        read = await siteRead(env, deps, { tenant: actor.tenant_id, kind: "site_roles", args: { origin, commodity, names: [c.name, c.legal_name_hint].filter(Boolean) }, subject: { type: "search", id: x.id } });
+      } catch {
+        // Site fora da regra (http, IP, local): tentativa registrada sem leitura, como o leitor seguro faria.
+        read = { result: { reach: false, signals: [], pages: [] }, capability };
+      }
+      if (read.pending) {
+        // Aguardando: candidata NÃO é marcada como lida; a leitura é aplicada na chegada do resultado.
+        waiting++;
+        waitingNote ??= read.pending.note;
+        continue;
+      }
       fetchedSites++;
-      pages += read.length;
-      const reach = read.some((p) => (p.text ?? "").trim().length > 200);
-      const names = [c.name, c.legal_name_hint].filter(Boolean);
-      const signals = reach ? read.flatMap((p) => roleSignalsFromText(p.text ?? "", { commodity, names }).map((sg) => ({ ...sg, url: p.url }))) : [];
-      hit = { reach, signals, pages: read.map((p) => ({ url: p.url, status: p.status, error: p.error ?? null })), checkedAt: at, capability };
+      pages += read.result.pages.length;
+      const reach = read.result.reach;
+      hit = { ...read.result, checkedAt: at, capability: read.capability };
       stmts.push(s(env, "INSERT INTO research_cache(source,external_id,url,checked_at,refresh_after,result_json,discard_reason) VALUES ('site_roles',?,?,?,?,?,?) ON CONFLICT(source,external_id) DO UPDATE SET url=excluded.url,checked_at=excluded.checked_at,refresh_after=excluded.refresh_after,result_json=excluded.result_json,discard_reason=excluded.discard_reason",
         key, `${origin}/`, at, addDays(at, reach ? SITE_ROLE_DAYS : SITE_ROLE_RETRY_DAYS), JSON.stringify(hit), reach ? null : "site sem resposta ou sem texto"));
     }
@@ -601,5 +636,5 @@ export async function readCandidateRoles(request, env, actor, rid, id, deps = {}
     stmts.push(auditStatement(env, actor, rid, "discovery.roles_read", "foreign_search", x.id, { sites: batch.length, fetchedSites, pages, reused, withRoles }));
   }
   for (let k = 0; k < stmts.length; k += 90) await commit(env, stmts.slice(k, k + 90));
-  return { read: batch.length, fetchedSites, pages, reusedFromCache: reused, withRoles, remaining: todo.length - batch.length };
+  return { read: batch.length - waiting, fetchedSites, pages, reusedFromCache: reused, withRoles, remaining: todo.length - batch.length, waiting, ...(waiting ? { pending: waitingNote } : {}) };
 }
