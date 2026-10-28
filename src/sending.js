@@ -305,8 +305,18 @@ export async function settleFromBridge(env, tenant, outboxId, token, result, at,
     await settle(env, row, token, result, at, sentToday, senderDay, interval, deps);
     return { status: 200, outcome: result.kind };
   }
+  if (result.refused && ["blocked", "cancelled"].includes(row.status) && String(row.block_reason ?? "").startsWith("bridge_refused:")) return { status: 200, outcome: row.status, idempotent: true };
   const done = { accepted: "accepted", temporary: "temp_failed", permanent: "perm_failed", indeterminate: "indeterminate" }[result.kind];
   if (row.status === done && !(row.status === "indeterminate" && row.block_reason === "lease_expired")) return { status: 200, outcome: result.kind, idempotent: true };
+  if (row.status === "indeterminate" && row.block_reason === "lease_expired" && result.refused) {
+    await env.DB.batch([
+      // Indeterminado só sai com resolução registrada (gatilho outbox_indeterminate_guard): cancelado pela ponte, com o motivo;
+      // nunca volta à fila (corrigir exige nova versão aprovada).
+      s(env, "UPDATE send_outbox SET status='cancelled',block_reason=?,resolved_by='bridge',resolved_reason=?,updated_at=? WHERE id=? AND status='indeterminate' AND lease_token=?", `bridge_refused:${result.refused}`, result.detail ?? "recusado pela ponte antes do SMTP", at, row.id, token),
+      log(env, row.id, "blocked", `recusado pela ponte antes do SMTP (${result.refused}), depois do lease vencido: ${result.detail ?? ""}`.trim(), token),
+    ]);
+    return { status: 200, outcome: "cancelled", recovered: true };
+  }
   if (row.status === "indeterminate" && row.block_reason === "lease_expired" && result.kind === "accepted") {
     await env.DB.batch([
       s(env, "UPDATE send_outbox SET status='accepted',accepted_at=?,smtp_accepted_at=?,resolved_by='bridge',resolved_reason=?,updated_at=? WHERE id=? AND status='indeterminate' AND lease_token=?", at, result.smtpAt ?? null, result.detail ?? "aceito pelo SMTP (informado pela ponte)", at, row.id, token),
@@ -378,6 +388,14 @@ async function settle(env, row, token, result, at, sentToday, senderDay, interva
       s(env, "INSERT INTO suppression_entries(id,tenant_id,identifier_hash,channel,reason,source,created_by) VALUES (?,?,?,'email','hard_bounce','bounce','system-sender') ON CONFLICT(tenant_id,identifier_hash,channel) DO NOTHING", crypto.randomUUID(), row.tenant_id, row.email_hash),
       s(env, "UPDATE send_outbox SET status='cancelled',block_reason='hard_bounce',updated_at=? WHERE tenant_id=? AND email_hash=? AND status IN ('pending','waiting_sequence','temp_failed','blocked')", at, row.tenant_id, row.email_hash),
       s(env, "UPDATE sender_state SET next_send_at=? WHERE tenant_id=? AND sender=?", next, row.tenant_id, sender),
+    ]);
+  // Recusa comprovadamente anterior ao SMTP (ponte 0.3.1+): nada saiu. Passo bloqueado com o motivo, sem resolução de
+  // "indeterminado" (não há dúvida a resolver), sem contar no teto do dia nem ocupar o intervalo; a correção é de dados ou
+  // de nova versão aprovada, nunca nova tentativa automática.
+  if (result.kind === "indeterminate" && result.refused)
+    return env.DB.batch([
+      s(env, `UPDATE send_outbox SET status='blocked',block_reason=?,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE ${fence}`, `bridge_refused:${result.refused}`, at, row.id, token),
+      log(env, row.id, "blocked", `recusado pela ponte antes do SMTP (${result.refused}): ${result.detail ?? ""}`.trim(), token),
     ]);
   // Indeterminado: fica bloqueado até resolução humana (errata item 2); ocupa o intervalo como se tivesse saído.
   return env.DB.batch([

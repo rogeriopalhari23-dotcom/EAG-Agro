@@ -93,6 +93,8 @@ async function authenticate(request, env, path) {
 
 const bridgeActor = (tenant) => ({ id: "system-bridge", tenant_id: tenant, role: "system" });
 const OUTCOMES = new Set(["accepted", "temporary", "permanent", "indeterminate"]);
+// Recusa comprovadamente anterior ao SMTP (ponte 0.3.1+): códigos conhecidos; outro valor vira "pre_smtp".
+const REFUSALS = new Set(["envelope_invalid", "recipient_changed", "hash_mismatch", "pre_smtp"]);
 
 export async function handleBridge(request, env, path, rid) {
   if (request.method !== "POST") fail(405, "method_not_allowed", "Método não permitido.");
@@ -140,8 +142,9 @@ export async function handleBridge(request, env, path, rid) {
     // mais antigo que 30 dias. Fora disso, ou ausente (ponte antiga, aceite só comprovado nos enviados), fica nulo.
     const smtpMs = input.outcome === "accepted" && typeof input.smtpAt === "string" ? Date.parse(input.smtpAt) : NaN;
     const smtpAt = Number.isFinite(smtpMs) && smtpMs <= Date.parse(at) + 5 * 60000 && smtpMs >= Date.parse(at) - 30 * 86400000 ? new Date(smtpMs).toISOString() : null;
-    const r = await settleFromBridge(env, tenant, outboxId, token, { kind: input.outcome, detail, smtpAt }, at);
-    await auditStatement(env, actor, rid, "bridge.result", "send_outbox", outboxId, { outcome: input.outcome, status: r.status, recovered: !!r.recovered }).run();
+    const refused = input.outcome === "indeterminate" && input.refusedBeforeSmtp === true ? (REFUSALS.has(input.refusal) ? input.refusal : "pre_smtp") : null;
+    const r = await settleFromBridge(env, tenant, outboxId, token, { kind: input.outcome, detail, smtpAt, refused }, at);
+    await auditStatement(env, actor, rid, "bridge.result", "send_outbox", outboxId, { outcome: input.outcome, ...(refused ? { refusedBeforeSmtp: refused } : {}), status: r.status, recovered: !!r.recovered }).run();
     if (r.status !== 200) fail(r.status, r.code, "Resultado não aplicado.", { current: r.current ?? null });
     return response(r);
   }

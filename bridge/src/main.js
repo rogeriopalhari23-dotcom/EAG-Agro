@@ -11,7 +11,7 @@ import { smtpClient, imapClient } from "./mail.js";
 import { openJournal } from "./journal.js";
 import { runCycle } from "./cycle.js";
 
-const VERSION = "eag-mail-bridge/0.3.0"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado; 0.3.0 (2026-10-28): destinatário efetivo conferido contra o entregue (formato, envelope, To, sem Cc/Bcc) e contra reservas anteriores do passo no diário
+const VERSION = "eag-mail-bridge/0.3.1"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado; 0.3.0 (2026-10-28): destinatário efetivo conferido contra o entregue (formato, envelope, To, sem Cc/Bcc) e contra reservas anteriores do passo no diário; 0.3.1 (2026-10-28): recusa anterior ao SMTP informada como tal, etiqueta com identificação da chave, passo já aceito nunca vira "não enviado"
 const env = process.env;
 function secret(name) {
   if (env.CREDENTIALS_DIRECTORY) {
