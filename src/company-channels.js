@@ -180,6 +180,8 @@ export async function channelsView(env, tenant, companyId) {
   return {
     status, research: research ? { status: research.status, label: RESEARCH_LABEL[research.status], note: research.note, site: research.origin, checkedAt: research.checked_at, refreshAfter: research.refresh_after, pages: JSON.parse(research.pages_json), requests: research.requests } : null,
     channels, registered: reg, divergences,
+    // A tela só oferece a leitura quando ela é possível neste ambiente; senão mostra o motivo (pendência técnica).
+    siteReading: siteTransport(env) ? { available: true } : { available: false, note: NO_SITE_TRANSPORT },
     excluded: { otherEntity: excluded.filter((e) => e.reason === "other_entity").length, personal: excluded.filter((e) => e.reason === "personal").length },
     pending: research && !["ok", "none_found"].includes(research.status) ? `${RESEARCH_LABEL[research.status]}${research.note ? `: ${research.note}` : ""}` : null,
     notice: "Canal publicado no site não está validado para envio e não identifica a pessoa decisora. Canal geral não é canal de compras. Canal da empresa não comprova que atende a esta commodity nem vale para outras unidades ou empresas do grupo.",

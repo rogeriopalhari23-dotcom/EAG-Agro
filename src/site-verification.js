@@ -168,7 +168,8 @@ export const transportCapability = (f) => (f ? f.capability ?? "unspecified" : n
 export const reusableCapability = (stored, current) => stored === "validated_ip" || (!!stored && stored === current);
 // Site registrado sem esquema ("empresa.com.br") é lido como https; o esquema informado é mantido (http é recusado depois).
 export const withScheme = (website) => (/^https?:\/\//i.test(String(website ?? "")) ? String(website) : `https://${website}`);
-export const NO_SITE_TRANSPORT = "leitura de site indisponível neste ambiente: falta o transporte que valida e fixa o IP resolvido (pendência técnica, não ausência de dados)";
+// Mensagem ao usuário (sem jargão): motivo e natureza da pendência. O detalhe técnico fica em docs/OPERACAO.md.
+export const NO_SITE_TRANSPORT = "Leitura de sites indisponível neste ambiente: o Compass só abre o site de uma empresa por uma conexão que confere o endereço de destino, e ela não existe aqui. É uma pendência técnica, não ausência de dados.";
 export const NO_SITE_TRANSPORT_STATUS = "unavailable_here";
 // Leitor seguro de uma página (endereço público, redirecionamento só no mesmo domínio, limite de tamanho), também usado
 // pela extração de canais (src/channel-extraction.js).

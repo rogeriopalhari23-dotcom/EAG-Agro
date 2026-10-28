@@ -591,7 +591,7 @@ async function channelsStep(ctx, scope) {
   if (r.data.pending) {
     st.done = true;
     noteSiteGap(ctx, "channels", r.data.pendingCompanies ?? 0);
-    ctx.log("evidence", "pending", `Canais publicados: ${r.data.pending}. ${r.data.pendingCompanies ?? 0} empresa(s) sem leitura de canais; nada foi lido nem marcado como sem canal.`);
+    ctx.log("evidence", "pending", `Canais publicados de ${r.data.pendingCompanies ?? 0} empresa(s) não lidos: ${r.data.pending} Nada foi marcado como "sem canal".`);
     return { outcome: "pending" };
   }
   st.researched += r.data.researched ?? 0;
@@ -613,7 +613,8 @@ function siteGapSummary(state) {
   const parts = [g.conciliate ? `${g.conciliate} site(s) de candidata sem CNPJ conciliado` : null, g.channels ? `canais de ${g.channels} empresa(s)` : null, g.people ? `site e aviso legal de ${g.people} empresa(s) na pesquisa de pessoas` : null, g.roles ? `papel comercial de ${g.roles} candidata(s) pelo site` : null].filter(Boolean);
   return {
     parts,
-    note: `Pendência técnica, que não se resolve por aprovação: a leitura de sites corporativos não está disponível neste ambiente (falta o transporte que valida o IP de destino). Não lidos: ${parts.join("; ")}. Para concluir, execute a leitura num ambiente com esse transporte (prévia local) ou decida a alternativa registrada em docs/OPERACAO.md.`,
+    note: `${NO_SITE_TRANSPORT} Não se resolve por aprovação.`,
+    action: "Concluir a leitura dos sites na prévia local (que tem essa conexão) ou decidir a alternativa de leitura para o ambiente publicado",
   };
 }
 
@@ -840,7 +841,7 @@ const NATIONAL = {
     // Sem transporte seguro: nenhum site lido nem marcado como lido; pendência técnica (não "CNPJ não publicado").
     if (!transport) {
       noteSiteGap(ctx, "conciliate", todo.length);
-      ctx.log("conciliate", "pending", `${NO_SITE_TRANSPORT}: ${todo.length} site(s) de candidata(s) não lido(s); as candidatas seguem sem CNPJ conciliado pelo site.`);
+      ctx.log("conciliate", "pending", `${NO_SITE_TRANSPORT} ${todo.length} site(s) de candidata(s) não lido(s); essas candidatas seguem sem o CNPJ que o site publicaria.`);
       return { outcome: "pending" };
     }
     for (const [website, c] of batch) {
@@ -989,7 +990,7 @@ const NATIONAL = {
       existing: ctx.state.existing ?? null,
       technical: gap,
     };
-    if (gap) summary.nextAction = `${gap.note} Depois: ${summary.nextAction}`;
+    if (gap) summary.nextAction = `Pendência técnica (não depende de aprovação): ${gap.action}. Depois: ${summary.nextAction}`;
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} cadastrada(s) em descoberta, ${summary.exceptions} na fila de exceções. ${summary.nextAction}`);
     return { summary };
   },
@@ -1345,7 +1346,7 @@ const INTERNATIONAL = {
     };
     if (summary.technical) {
       summary.partial = true;
-      summary.nextAction = `${summary.technical.note} Depois: ${summary.nextAction}`;
+      summary.nextAction = `Pendência técnica (não depende de aprovação): ${summary.technical.action}. Depois: ${summary.nextAction}`;
     }
     summary.assessment = await assess(ctx, summary);
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} empresa(s) na busca, ${summary.exceptions} exceção(ões). ${summary.nextAction}`);

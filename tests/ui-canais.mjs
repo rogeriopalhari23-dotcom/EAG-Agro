@@ -7,10 +7,13 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { setup } from "./helpers/db.mjs";
+import { simulatedSiteTransport } from "./helpers/site-transport.mjs";
 import { sources, keepCountries, tradeParams, driver } from "./helpers/trade.mjs";
 import worker from "../src/worker.js";
 const { chromium } = createRequire(import.meta.url)(process.env.EAG_PLAYWRIGHT_PATH || "playwright");
 const c = setup();
+// Leitores de site pela rota: transporte simulado, só para os sites fictícios deste roteiro.
+c.env.WEB_SITE_FETCH = simulatedSiteTransport();
 c.env.ASSETS = { async fetch(req) {
   const path = new URL(req.url).pathname;
   const file = { "/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/favicon.svg": "favicon.svg" }[path];

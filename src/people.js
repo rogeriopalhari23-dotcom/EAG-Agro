@@ -369,7 +369,9 @@ export async function researchSearchBatch(request, env, actor, rid, searchId, de
       x.product_id, x.id, at,
     ).first()
   ).n;
-  return { researched: results.length, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining };
+  const failed = results.filter((r) => r.error).length, skipped = results.filter((r) => r.skipped).length;
+  const sitePending = results.filter((r) => (r.sources ?? []).some((x) => x.status === NO_SITE_TRANSPORT_STATUS)).length;
+  return { researched: results.length - failed - skipped, failed, skipped, sitePending, added: results.reduce((n, r) => n + (r.added ?? 0), 0), results, remaining };
 }
 
 // POST /api/people/research-batch { companyIds, limit } — lote das empresas cadastradas pela rodada ou reaproveitadas

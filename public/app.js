@@ -3823,10 +3823,11 @@ function channelsBlock(v, companyId) {
     missing.length ? details(`Não encontrados na última leitura (${missing.length})`, el("ul", {}, ...missing.map(line))) : null,
     v.excluded.otherEntity || v.excluded.personal ? text("small", `Desconsiderados: ${v.excluded.otherEntity} de outra entidade (outro domínio) · ${v.excluded.personal} com nome de pessoa (não é canal da empresa).`, "muted") : null,
     text("small", v.notice, "muted"),
-    writable() && companyId
+    v.siteReading?.available === false ? text("small", v.siteReading.note, "form-hint warn") : null,
+    writable() && companyId && v.siteReading?.available !== false
       ? button("Ler os canais do site agora", async () => {
           const r = await api(`/api/companies/${companyId}/channels/research`, "POST", {});
-          notice(r.reused ? "Leitura ainda válida: nada foi consultado de novo." : `Leitura concluída: ${r.added} canal(is) novo(s), ${r.updated} atualizado(s).`);
+          notice(r.pending ? `Canais não lidos. ${r.note}` : r.reused ? "Leitura ainda válida: nada foi consultado de novo." : `Leitura concluída: ${r.added} canal(is) novo(s), ${r.updated} atualizado(s).`);
         })
       : null,
   );
@@ -3839,7 +3840,7 @@ function channelsPanel(companyId) {
 
 // Responsáveis por compras (2026-10-27): cada dimensão com o estado da evidência; fontes e histórico recolhidos.
 const PEOPLE_SOURCE = { impressum: "aviso legal obrigatório", registry_qsa: "quadro societário (Receita)", company_site: "site oficial", linkedin_manual: "LinkedIn (registro manual)", manual: "registro manual", directory: "diretório profissional" };
-const PEOPLE_STATUS = { ok: "lido", not_found: "lido, sem pessoa com cargo", skipped: "não aplicável", unavailable: "leitura incompleta (site indisponível)", blocked: "leitura incompleta (site recusou)", blocked_by_robots: "leitura não permitida pelo robots.txt", js_required: "leitura incompleta (depende de JavaScript)", redirect_other_domain: "leitura incompleta (redireciona para outro domínio)", invalid_site: "site inválido", inaccessible: "inacessível" };
+const PEOPLE_STATUS = { ok: "lido", not_found: "lido, sem pessoa com cargo", skipped: "não aplicável", unavailable: "leitura incompleta (site indisponível)", blocked: "leitura incompleta (site recusou)", blocked_by_robots: "leitura não permitida pelo robots.txt", js_required: "leitura incompleta (depende de JavaScript)", redirect_other_domain: "leitura incompleta (redireciona para outro domínio)", invalid_site: "site inválido", inaccessible: "inacessível", unreachable: "leitura incompleta (site inacessível)", unavailable_here: "não lido neste ambiente (pendência técnica, não ausência de pessoas)", other_domain: "não atribuído (aviso legal em outro domínio)", shared_site: "não atribuído (site compartilhado com outra empresa)" };
 const EV_TAG = { confirmed_source: "tag ok", indication: "tag warn", not_confirmed: "tag warn", ended_indication: "tag warn", conflict: "tag bad" };
 function buyerReading(b) {
   const dim = (label, x) => (x ? el("li", {}, `${label}: ${x.summary} `, text("span", x.stateLabel, EV_TAG[x.state] ?? "tag")) : el("li", {}, `${label}: sem evidência`));
@@ -3865,7 +3866,8 @@ function peoplePanel(companyId, productId = null) {
   const load = async () => {
     const v = await api(`/api/companies/${companyId}/people${productId ? `?productId=${encodeURIComponent(productId)}` : ""}`);
     const r = v.research;
-    box.replaceChildren(
+    // Itens condicionais ausentes (null) não viram texto "null" na tela.
+    box.replaceChildren(...[
       text("small", v.notice),
       text("small", `Identificadas: ${v.counts.identified} · aceitas: ${v.counts.acceptedRelevant} · cargo verificado: ${v.counts.titleVerified} · decisor confirmado: ${v.counts.decidersConfirmed} · aprovadas para abordagem: ${v.counts.approvedRecipients} · e-mails validados: ${v.counts.emailsValidated}`),
       v.channels.length
@@ -3886,11 +3888,11 @@ function peoplePanel(companyId, productId = null) {
         : null,
       !v.adherence.ok ? text("small", v.adherence.reason) : null,
       v.automation ? text("small", `Executado pelo Compass: ${v.automation.executed} Pesquisa assistida: ${v.automation.assisted} ${v.automation.unavailable ?? ""}`, "muted") : null,
-      r ? text("small", `Última pesquisa: ${r.at.slice(0, 10)} (${r.requests} consultas) · ${r.sources.map((s) => `${PEOPLE_SOURCE[s.kind] ?? s.kind}: ${PEOPLE_STATUS[s.status] ?? s.status}${s.found ? ` (${s.found} pessoa(s))` : ""}${s.note ? ` — ${s.note}` : ""}`).join(" · ")}${r.stale ? " · prazo vencido, pode pesquisar de novo" : ` · nova pesquisa após ${r.refreshAfter.slice(0, 10)}`}`) : text("small", "Ainda não pesquisada."),
+      r ? text("small", `Última pesquisa: ${r.at.slice(0, 10)} (${r.requests} consultas) · ${r.sources.map((s) => `${PEOPLE_SOURCE[s.kind] ?? s.kind}: ${PEOPLE_STATUS[s.status] ?? s.status}${s.found ? ` (${s.found} pessoa(s))` : ""}${s.note && s.status !== "unavailable_here" ? ` — ${s.note}` : ""}`).join(" · ")}${r.stale ? " · prazo vencido, pode pesquisar de novo" : ` · nova pesquisa após ${r.refreshAfter.slice(0, 10)}`}`) : text("small", "Ainda não pesquisada."),
       writable() && v.adherence.ok && (!r || r.stale)
         ? button("Pesquisar pessoas nas fontes permitidas", async () => {
             const x = await api(`/api/companies/${companyId}/people/research`, "POST", {});
-            notice(x.skipped ? x.reason : `${x.added} pessoa(s) nova(s) — a validar.`);
+            notice(x.skipped ? x.reason : `${x.added} pessoa(s) nova(s) — a validar.${(x.sources ?? []).some((s) => s.status === "unavailable_here") ? " Site oficial e aviso legal não lidos neste ambiente (pendência técnica, não ausência de pessoas)." : ""}`);
             await load();
           })
         : null,
@@ -3945,7 +3947,7 @@ function peoplePanel(companyId, productId = null) {
       writable() ? publicProfilesBlock(companyId, load) : null,
       writable() ? details("Registrar pessoa encontrada (com fonte)", personForm(companyId, load)) : null,
       writable() ? details("Registrar canal geral publicado (ex.: info@, contato@)", channelForm(companyId, load)) : null,
-    );
+    ].filter((x) => x != null));
   };
   load().catch((e) => box.replaceChildren(text("small", e.message)));
   return box;
@@ -4340,7 +4342,7 @@ async function discoveryPanel(x) {
               }, true),
               button("Pesquisar contatos das candidatas (aviso legal, lote de 25)", async () => {
                 const r = await api(`/api/foreign-searches/${x.id}/discovery/contacts`, "POST", { limit: 25 });
-                notice(`${r.checked} site(s) lido(s), ${r.reusedFromCache} reaproveitado(s), ${r.withPeople} com representante; faltam ${r.remaining}. Evidência — não é aceite nem autorização de envio.`);
+                notice(r.pending ? `Avisos legais não lidos (${r.remaining} site(s)). ${r.pending}` : `${r.checked} site(s) lido(s), ${r.reusedFromCache} reaproveitado(s), ${r.withPeople} com representante; faltam ${r.remaining}. Evidência — não é aceite nem autorização de envio.`);
                 await showForeignSearch(x.id);
               }),
               button("Descartar selecionadas", async () => {
@@ -4522,7 +4524,7 @@ async function showForeignSearch(id, preloaded) {
             "Mais ações",
             button("Pesquisar pessoas de compras (lote de 5 empresas aderentes)", async () => {
               const r = await api(`/api/foreign-searches/${x.id}/people/research`, "POST", {});
-              notice(`${r.researched} empresa(s) pesquisada(s), ${r.added} pessoa(s) a validar; faltam ${r.remaining}. Veja "Pessoas de compras" em cada empresa.`);
+              notice(`${r.researched} empresa(s) pesquisada(s), ${r.added} pessoa(s) a validar; faltam ${r.remaining}.${r.failed ? ` ${r.failed} com falha de fonte (nova tentativa depois).` : ""}${r.sitePending ? ` ${r.sitePending} sem leitura do site e do aviso legal neste ambiente (pendência técnica).` : ""} Veja "Pessoas de compras" em cada empresa.`);
             }),
           )
         : null,
@@ -5888,6 +5890,8 @@ const cityItems = (ufOf) => async (q) => {
 // ===== Prospecção automática (2026-10-20): componentes compartilhados pelo Radar Nacional, Radar Internacional e Rodadas.
 // A pessoa informa produto, mercado, local e alcance; o servidor executa o resto em segundo plano (com a política de
 // pesquisa vigente) e a tela só acompanha. Nada aqui faz contato, aprova ficha ou envia mensagem.
+// Concluída sem etapas que dependiam da leitura de sites (pendência técnica): não aparece como concluída por inteiro.
+const JOB_DONE_TECHNICAL = ["Concluída com pendência técnica", "warn"];
 const JOB_STATUS = {
   queued: ["Na fila", ""],
   running: ["Em andamento", "ok"],
@@ -6277,7 +6281,7 @@ async function prospectList(market) {
             "div",
             { class: "row" },
             el("div", {}, text("strong", j.name), text("small", `${j.market === "national" ? "Nacional" : "Internacional"} · ${j.stepLabel}${j.waitingFor ? ` · ${WAITING_TEXT[j.waitingFor] ?? j.waitingFor}` : ""}${j.summary ? ` · ${j.summary.registered} cadastrada(s), ${j.summary.exceptions} exceção(ões)` : ""} · ${fmtDate(j.updatedAt)}`), jobProgress(j)),
-            tag(...(JOB_STATUS[j.status] ?? [j.status, ""])),
+            tag(...(j.status === "done" && j.summary?.technical ? JOB_DONE_TECHNICAL : JOB_STATUS[j.status] ?? [j.status, ""])),
             button("Abrir", () => showJob(j.id)),
           ),
         )
@@ -6296,7 +6300,7 @@ async function showJob(id) {
   if (generation !== state.generation) return;
   const node = section(j.name, `${j.market === "national" ? "Prospecção nacional" : "Prospecção internacional"} · iniciada em ${fmtDate(j.createdAt)}`);
   node.dataset.step = "0";
-  const [st, cls] = j.waitingFor === "market_evidence" ? ["Aguardando evidência de mercado", "warn"] : JOB_STATUS[j.status] ?? [j.status, ""];
+  const [st, cls] = j.waitingFor === "market_evidence" ? ["Aguardando evidência de mercado", "warn"] : j.status === "done" && j.summary?.technical ? JOB_DONE_TECHNICAL : JOB_STATUS[j.status] ?? [j.status, ""];
   const s = j.summary;
   const notStarted = s?.companySearch === "not_started";
   const item = (k, v, extra) => el("div", {}, text("span", k, "k"), v instanceof Node ? v : text("strong", v), extra ? text("small", extra) : null);
@@ -6310,6 +6314,7 @@ async function showJob(id) {
     el("div", { class: "next" }, el("p", {}, text("strong", "Próxima ação: "), j.decision ? (j.decision.action ? `${j.decision.action.label} (${j.decision.category === "technical" ? "pendência técnica" : j.decision.category === "rule" ? "ação de uma pessoa pela regra vigente" : j.decision.category === "product" ? "característica do produto" : "decisão"}; detalhes abaixo).` : j.decision.message) : s ? s.nextAction : jobActive(j) ? "Aguardar: a prospecção avança sozinha." : "—"), jobProgress(j)),
   );
   node.append(head);
+  if (s?.technical) node.append(el("div", { class: "callout warn" }, text("p", s.technical.note), details("O que não foi lido", el("ul", { class: "plain-list compact-list" }, ...s.technical.parts.map((x) => text("li", x))))));
   if (j.choice) node.append(el("div", { class: "callout choice-note" }, el("p", {}, text("strong", "Por que esta pesquisa: "), j.choice.reason), j.choice.coverageGaps ? text("p", `Limitação de cobertura: ${j.choice.coverageGaps} outro(s) mercado(s) com comércio oficial registrado com o Brasil não têm fonte de empresas coberta. Continuam listados na pesquisa automática; não é ausência de compradores.`) : null, j.choice.gaps?.length ? details(`Mercados com evidência e sem fonte de empresas (${j.choice.coverageGaps})`, el("ul", { class: "compact-list" }, ...j.choice.gaps.map((g) => el("li", {}, text("strong", g.label), text("span", ` — ${g.evidence}. Cobertura: ${g.coverage}.`))))) : null));
   // Decisão pendente: o que falta e como seguir.
   if (j.decision) {
