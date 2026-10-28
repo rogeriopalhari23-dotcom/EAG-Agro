@@ -131,9 +131,11 @@ async function findPeople(c, unit, deps, env, at, { siteOnly = false, commoditie
   // Site oficial da empresa, em qualquer país (2026-10-27): equipe, compras, contato e aviso legal; só pessoa com cargo
   // publicado ao lado do nome (src/person-extraction.js).
   const site = officialSite(c.website);
-  if (site) {
+  const stopAtLegalNotice = out.some((x) => (x.objections ?? []).some((o) => o.activities.includes("data_use") && (o.subjects.includes("company") || o.subjects.includes("persons_on_site"))));
+  if (site && stopAtLegalNotice) out.push({ kind: "company_site", status: "skipped", note: "não lido para pessoas: o aviso legal declara oposição ao uso comercial dos dados" });
+  else if (site) {
     const r = await readPeople(site, deps.siteFetch ?? env.WEB_SITE_FETCH ?? f, { commodity: commodities[0] ?? null });
-    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, pages: r.pages });
+    out.push({ kind: "company_site", status: r.status === "none_found" ? "not_found" : r.status, url: r.pages?.[0]?.url ?? site, note: r.note, requests: r.requests, people: r.people, citedPeople: r.citedPeople ?? [], pages: r.pages, objections: r.objections ?? [] });
   } else out.push({ kind: "company_site", status: "skipped", note: c.website ? "O site registrado não é um site de empresa utilizável." : "Empresa sem site oficial registrado." });
   return out;
 }
@@ -164,6 +166,17 @@ async function research(env, actor, rid, c, deps) {
   const adh = await adherence(env, actor.tenant_id, c.id);
   if (!adh.ok) return { companyId: c.id, skipped: true, reason: adh.reason, added: 0 };
   const commodities = (await s(env, "SELECT DISTINCT p.commodity FROM products p WHERE p.id IN (SELECT product_id FROM buyer_profiles WHERE tenant_id=? AND company_id=? UNION SELECT product_id FROM demands WHERE tenant_id=? AND company_id=?)", actor.tenant_id, c.id, actor.tenant_id, c.id).all()).results.map((r) => r.commodity);
+  // Restrição ao uso dos dados já conhecida (pessoas ou empresa): nenhuma leitura nova de pessoas; o prazo segue o normal.
+  const known = dataUseBlocked(await objectionsFor(env, actor.tenant_id, c.id));
+  if (known.persons) {
+    const note = known.review ? "pesquisa de pessoas não iniciada: cláusula de oposição ao uso dos dados em revisão" : "pesquisa de pessoas não iniciada: oposição declarada ao uso comercial dos dados (já registrada)";
+    await commit(env, [
+      s(env, "INSERT INTO people_research(company_id,tenant_id,researched_at,refresh_after,sources_json,requests,duration_ms,researched_by) VALUES (?,?,?,?,?,0,0,?) ON CONFLICT(company_id) DO UPDATE SET researched_at=excluded.researched_at,refresh_after=excluded.refresh_after,sources_json=excluded.sources_json,requests=0,duration_ms=0,researched_by=excluded.researched_by",
+        c.id, actor.tenant_id, at, addDays(at, 180), JSON.stringify([...prevSources.filter((x) => x.kind !== "objection"), { kind: "objection", status: "skipped", note }]), actor.id),
+      auditStatement(env, actor, rid, "people.research_skipped", "company", c.id, { reason: "data_use_objection" }),
+    ]);
+    return { companyId: c.id, reused: false, skipped: true, reason: note, added: 0, requests: 0, sources: [{ kind: "objection", status: "skipped", note }] };
+  }
   const unit = await buyingUnit(env, actor.tenant_id, c.id);
   const started = Date.now();
   let found;
@@ -191,7 +204,8 @@ async function research(env, actor, rid, c, deps) {
   const imp = found.find((x) => x.kind === "impressum" && x.status === "ok");
   const objFound = found.flatMap((x) => x.objections ?? []);
   const okUrls = [...new Set([...(imp?.url ? [imp.url] : []), ...found.filter((x) => x.kind === "company_site").flatMap((x) => (x.pages ?? []).filter((pg) => pg.status === 200).map((pg) => pg.url))])];
-  await recordObjections(env, actor, rid, c, objFound, { okUrls, legalNotice: imp ? { email: imp.email, phone: imp.phone } : null, at, nameHashOf: (n) => nameHash(env, actor.tenant_id, c.id, n) });
+  const citedNames = found.flatMap((x) => [...(x.people ?? []), ...(x.citedPeople ?? [])].map((p) => p.name));
+  await recordObjections(env, actor, rid, c, objFound, { okUrls, legalNotice: imp ? { email: imp.email, phone: imp.phone } : null, at, nameHashOf: (n) => nameHash(env, actor.tenant_id, c.id, n), citedNames });
   const blockedUse = dataUseBlocked(await objectionsFor(env, actor.tenant_id, c.id));
   if (blockedUse.persons) {
     for (const src of found) if ((src.people ?? []).length) { const k = sources.findIndex((x) => x.kind === src.kind); if (k >= 0) sources[k] = { ...sources[k], note: `${blockedUse.review ? "cláusula de oposição em revisão" : "oposição declarada ao uso comercial dos dados"}: ${src.people.length} pessoa(s) lida(s), nenhuma cadastrada` }; }
@@ -594,7 +608,6 @@ export async function addChannel(request, env, actor, rid, companyId) {
   requireRole(actor, WRITE_ROLES);
   const c = await company(env, actor, companyId);
   await assertDataUseAllowed(env, actor.tenant_id, c.id, "company");
-  if (restrictionReasons(await objectionsFor(env, actor.tenant_id, c.id)).length) fail(409, "contact_objection", "A empresa declarou oposição ao contato comercial: o canal não é registrado para abordagem (fonte e alcance nos detalhes da empresa).");
   const i = await bodyJson(request);
   const email = str(i.email, "e-mail", 320);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(422, "invalid_email", "E-mail inválido.");

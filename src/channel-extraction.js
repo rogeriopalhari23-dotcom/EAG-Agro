@@ -138,13 +138,19 @@ export async function readChannels(website, fetchImpl = fetch, { subpages = 3 } 
   if (home.status >= 400 || !home.html) return { status: "unavailable", note: `página inicial indisponível (HTTP ${home.status})`, pages: [{ url: home.url, status: home.status }], channels: [], excluded: [], requests };
   const pages = [home];
   const links = [...new Set([...home.html.matchAll(PAGE_RE)].map((m) => { try { return new URL(m[1], home.url).toString(); } catch { return null; } }).filter((u) => u && host(u) === siteHost))].sort((a, b) => pageRank(a) - pageRank(b));
-  for (const u of links) {
+  // Oposição ao uso dos dados da empresa numa página lida → para a leitura (não se coleta para descartar depois).
+  const objectionsIn = (p) => detectObjections(p.text ?? htmlText(p.html ?? ""), { url: p.url, html: p.html ?? null, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(p.html ?? "")?.[1] ?? null)?.toLowerCase() ?? null });
+  const usesBlocked = (p) => objectionsIn(p).some((o) => o.activities.includes("data_use") && o.subjects.includes("company"));
+  let stopped = usesBlocked(home);
+  for (const u of stopped ? [] : links) {
     if (pages.length > subpages) break;
     if (!robotsAllows(robots, new URL(u).pathname)) continue;
     const p = await fetchPage(u, fetchImpl);
     requests++;
     if (p.status === 200 && p.html) pages.push(p);
+    if (p.status === 200 && p.html && usesBlocked(p)) { stopped = true; break; }
   }
+  if (stopped) return { status: "objection", note: "leitura de canais interrompida: oposição declarada ao uso comercial dos dados da empresa", pages: pages.map((p) => ({ url: p.url, status: p.status })), channels: [], excluded: [], objections: pages.flatMap((p) => objectionsIn(p)), requests };
   const channels = [], excluded = [];
   const langs = new Set();
   for (const p of pages) {
@@ -166,7 +172,7 @@ export async function readChannels(website, fetchImpl = fetch, { subpages = 3 } 
   const textLen = pages.reduce((n, p) => n + (p.text ?? "").trim().length, 0);
   // Página com script e quase sem texto: o conteúdo depende de JavaScript, que o Compass não executa.
   // Oposição declarada nas mesmas páginas (src/contact-objection.js), sem requisição nova.
-  const objections = pages.flatMap((p) => detectObjections(p.text ?? htmlText(p.html ?? ""), { url: p.url, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(p.html ?? "")?.[1] ?? null)?.toLowerCase() ?? null }));
+  const objections = pages.flatMap((p) => objectionsIn(p));
   if (!all.length && textLen < 300 && /<script/i.test(home.html)) return { status: "js_required", note: "o site monta o conteúdo por JavaScript, que o Compass não executa: leitura incompleta", pages: pages.map((p) => ({ url: p.url, status: p.status })), channels: [], excluded, objections, requests };
   return { status: all.length ? "ok" : "none_found", note: all.length ? null : "nenhum canal publicado nas páginas lidas", pages: pages.map((p) => ({ url: p.url, status: p.status })), channels: all, excluded, objections, requests, lang: [...langs][0] ?? null };
 }

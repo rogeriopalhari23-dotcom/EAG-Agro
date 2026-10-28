@@ -9,7 +9,7 @@ import { AdapterError } from "./errors.js";
 import { detectObjections } from "../contact-objection.js";
 import { htmlText } from "../site-verification.js";
 // Oposição declarada na mesma página (src/contact-objection.js), com o idioma da página.
-const objectionsOf = (html, url) => detectObjections(htmlText(html), { url, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(html ?? "")?.[1] ?? "de").toLowerCase() });
+const objectionsOf = (html, url) => detectObjections(htmlText(html), { url, html, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(html ?? "")?.[1] ?? "de").toLowerCase() });
 
 const UA = "EAG-Compass/0.3 (+uso interno EAG Agro)";
 const TIMEOUT = 15000;

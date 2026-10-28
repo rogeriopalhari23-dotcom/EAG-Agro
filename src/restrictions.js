@@ -2,7 +2,7 @@
 // Devolve a lista de motivos que impedem o toque; vazia = liberado por estas regras.
 import { statement as s } from "./store.js";
 import { complianceStatus } from "./scores.js";
-import { objectionsFor, restrictionReasons } from "./objections.js";
+import { objectionsFor, restrictionReasons, contactSubject } from "./objections.js";
 
 export async function restrictionsFor(env, tenant, { companyId, campaignId, commodity, emailHash, phoneHash, contactId = null }) {
   const reasons = [];
@@ -33,8 +33,8 @@ export async function restrictionsFor(env, tenant, { companyId, campaignId, comm
   if (companyId) {
     const rows = await objectionsFor(env, tenant, companyId);
     if (rows.length) {
-      const ct = contactId ? await s(env, "SELECT k.contact_kind,(SELECT name_hash FROM person_candidates pc WHERE pc.contact_id=k.id LIMIT 1) name_hash FROM contacts k WHERE k.tenant_id=? AND k.id=?", tenant, contactId).first() : null;
-      reasons.push(...restrictionReasons(rows, contactId || emailHash || phoneHash ? { kind: ct?.contact_kind ?? "person", personNameHash: ct?.name_hash ?? null, emailHash, phoneHash } : null));
+      const ct = contactId ? await s(env, "SELECT * FROM contacts WHERE tenant_id=? AND id=?", tenant, contactId).first() : null;
+      reasons.push(...restrictionReasons(rows, contactId || emailHash || phoneHash ? await contactSubject(env, tenant, companyId, ct, { emailHash, phoneHash }) : null));
     }
   }
   if (companyId) {

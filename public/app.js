@@ -3737,7 +3737,7 @@ function companyResult(c) {
         text("small", `Porte: ${c.size ? `${c.size.label} — ${c.size.basis}, ${c.size.reference} (fonte: ${c.size.source || "sem fonte"})` : "desconhecido — pendência pesquisável"} · Atividade: ${c.activity ? `${c.activity.text} (fonte: ${c.activity.source})` : "não registrada"} · Perfil: ${c.profile ? `${c.profile.label}, ${c.profile.icpLabel}` : "não registrado"}`),
         c.website ? el("small", {}, "Site: ", el("a", { href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website)) : text("small", "Site: não registrado"),
         roleDetails(c.commercialRoles),
-        c.objections?.active ? details("Oposição declarada pela empresa", objectionBlock(c.objections)) : null,
+        c.objections?.items?.length ? details("Oposição declarada pela empresa", objectionBlock(c.objections)) : null,
         c.publishedChannels ? details("Canais publicados da empresa", channelsBlock(c.publishedChannels, c.id)) : null,
         lazyDetails("Responsáveis por compras", () => peoplePanel(c.id, state.searchProductId ?? null)),
         c.importEvidence.length
@@ -3761,14 +3761,14 @@ function companyResult(c) {
 // Oposição declarada pela empresa (src/objections.js): etiqueta no resumo, próxima ação permitida e, recolhidos,
 // trecho original, resumo traduzido, alcance, condições, fonte e histórico. Nada aqui libera contato.
 function objectionTags(v) {
-  return v?.active ? [text("span", v.label, "tag bad")] : [];
+  return v?.active ? [text("span", v.label, "tag bad")] : v?.doubts ? [text("span", v.label, "tag warn")] : [];
 }
 function objectionBlock(v) {
   return el(
     "div",
     { class: "rows" },
     text("strong", v.label),
-    text("small", v.nextAction),
+    v.nextAction ? text("small", v.nextAction) : text("small", "Nenhuma ação bloqueada por estas frases."),
     v.blocks.length ? el("div", {}, text("small", "Bloqueado pelo servidor:"), el("ul", {}, ...v.blocks.map((b) => el("li", {}, b)))) : null,
     ...v.items.map((o) =>
       details(
@@ -3777,6 +3777,9 @@ function objectionBlock(v) {
           "div",
           { class: "rows" },
           o.conditions.length ? text("small", `Condições citadas na fonte (não presumidas): ${o.conditions.join("; ")}.`) : text("small", "Nenhuma condição ou exceção citada nesta frase."),
+          text("small", `Alcance das condições: ${o.conditionScopeLabel}${o.contextConditions?.length && !o.conditions.length ? ` (${o.contextConditions.join("; ")})` : ""}.`),
+          o.coveredPersons != null ? text("small", `Pessoas identificadas como citadas nas páginas lidas: ${o.coveredPersons}. As demais pessoas da empresa: alcance a confirmar (sem bloqueio por esta frase).`) : null,
+          o.reclassNote ? text("small", `Para revisar: ${o.reclassNote}.`) : null,
           text("small", `Interpretação: ${o.interpretation}`),
           text("small", `Motivo: ${o.reason}.`),
           el("small", {}, `Trecho original da fonte${o.quoteLang ? ` (${o.quoteLang})` : ""}: "${o.quote}" · `, el("a", { href: o.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, "fonte")),
@@ -3790,7 +3793,7 @@ function objectionBlock(v) {
 }
 function objectionPanel(companyId) {
   const box = el("div", {});
-  api(`/api/companies/${companyId}/objections`).then((v) => { if (v.active) box.replaceChildren(details(`Oposição declarada pela empresa — ${v.label}`, objectionBlock(v))); }).catch(() => {});
+  api(`/api/companies/${companyId}/objections`).then((v) => { if (v.items?.length) box.replaceChildren(details(`Oposição declarada pela empresa — ${v.label}`, objectionBlock(v))); }).catch(() => {});
   return box;
 }
 

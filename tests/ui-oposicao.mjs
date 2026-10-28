@@ -74,6 +74,8 @@ try {
     assert.match(t, /qualquer contato comercial com a empresa, inclusive a ficha de identificação pelo canal geral/);
     assert.match(t, /Condições citadas na fonte \(não presumidas\): consentimento prévio \(por escrito, quando a fonte diz\); relação comercial já existente/);
     assert.match(t, /resumo traduzido do alemão/);
+    assert.match(t, /Alcance das condições: condições citadas em outra frase do parágrafo: alcance a confirmar/, "condição do parágrafo preservada como dúvida");
+    assert.match(t, /Pessoas identificadas como citadas nas páginas lidas: 0. As demais pessoas da empresa: alcance a confirmar/);
     assert.match(t, /Trecho original da fonte \(de\): "Der Anbieter und alle/, "o original aparece como trecho, identificado");
     assert.match(t, /Interpretação operacional automatizada da cláusula publicada pela empresa, não parecer jurídico/);
     assert.ok((await card.getByRole("link", { name: "fonte" }).count()) >= 2);

@@ -184,6 +184,8 @@ function bioOf(after, title) {
 const SHARED_LOCAL = /^(info|kontakt|contact\w*|office|mail|hello|hallo|post|team|zentrale|central|service|einkauf|purchasing|procurement|buying|compras?|suprimentos|acquisti|achats?|inkoop|vertrieb|verkauf|sales|vendas?|ventas?|vendite|export|import|orders?|bestellung\w*|logisti\w*|support|admin|buchhaltung|accounting|finance|rechnung\w*|presse|press|jobs?|karriere|career\w*|datenschutz|privacy)(\s|\d|$)/i;
 const PERSONAL_LOCAL = /^[a-zà-ÿ]{1,20}[._-][a-zà-ÿ]{2,25}$/i;
 
+const objectionsIn = (p) => detectObjections(p.text ?? htmlText(p.html ?? ""), { url: p.url, html: p.html ?? null, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(p.html ?? "")?.[1] ?? null)?.toLowerCase() ?? null });
+
 // Páginas de equipe, compras, contato e aviso legal do mesmo domínio.
 const PAGE_RE = /href=["']([^"'#]*(team|equipe|equipo|squadra|staff|mitarbeiter|ansprechpartner|people|persone|personas|ueber-uns|uber-uns|about|chi-siamo|quienes-somos|quem-somos|nosotros|azienda|unternehmen|kontakt|contact|contatt|contacto|contato|einkauf|purchas|procurement|compras|acquisti|achats|lieferanten|fornitori|proveedores|suppliers|fornecedores|impressum|imprint|aviso-legal|note-legali|mentions)[^"'#]*)["']/gi;
 const rank = (u) => (/(team|equipe|equipo|squadra|staff|mitarbeiter|ansprechpartner|people|persone|personas)/i.test(u) ? 0 : /(einkauf|purchas|procurement|compras|acquisti|achats|lieferanten|fornitori|proveedores|suppliers|fornecedores)/i.test(u) ? 1 : /(kontakt|contact|contatt|contacto|contato)/i.test(u) ? 2 : /(impressum|imprint|aviso-legal|note-legali|mentions)/i.test(u) ? 3 : 4);
@@ -205,12 +207,16 @@ export async function readPeople(website, fetchImpl = fetch, { commodity = null,
   if (home.status >= 400 || !home.html) return { status: "unavailable", note: `página inicial indisponível (HTTP ${home.status})`, pages: [], people: [], requests };
   const pages = [home];
   const links = [...new Set([...home.html.matchAll(PAGE_RE)].map((m) => { try { return new URL(m[1], home.url).toString(); } catch { return null; } }).filter((u) => u && hostOf(u) === siteHost))].sort((a, b) => rank(a) - rank(b));
-  for (const u of links) {
+  // Oposição ao uso dos dados encontrada numa página lida → para a leitura (não se coleta para descartar depois).
+  const usesBlocked = (p) => objectionsIn(p).some((o) => o.activities.includes("data_use") && (o.subjects.includes("company") || o.subjects.includes("persons_on_site")));
+  let stopped = usesBlocked(home);
+  for (const u of stopped ? [] : links) {
     if (pages.length > subpages) break;
     if (!robotsAllows(robots, new URL(u).pathname)) continue;
     const p = await fetchPage(u, fetchImpl);
     requests++;
     if (p.status === 200 && p.html) pages.push(p);
+    if (p.status === 200 && p.html && usesBlocked(p)) { stopped = true; break; }
   }
   const people = new Map();
   for (const p of pages) for (const x of extractPeople(p, { siteHost, commodity })) {
@@ -222,8 +228,10 @@ export async function readPeople(website, fetchImpl = fetch, { commodity = null,
     else people.set(k, { ...cur, email: cur.email ?? x.email ?? null, emailNote: cur.email ? cur.emailNote : x.emailNote ?? null, phone: cur.phone ?? x.phone ?? null, ...flags(cur, x) });
   }
   const textLen = pages.reduce((n, p) => n + (p.text ?? "").length, 0);
-  // Oposição declarada (contato comercial ou uso dos dados) nas mesmas páginas, sem requisição nova.
-  const objections = pages.flatMap((p) => detectObjections(p.text ?? htmlText(p.html ?? ""), { url: p.url, lang: (/<html[^>]*\blang=["']?([a-z]{2})/i.exec(p.html ?? "")?.[1] ?? null)?.toLowerCase() ?? null }));
+  // Oposição declarada (contato comercial ou uso dos dados) nas mesmas páginas, sem requisição nova. Com o uso dos
+  // dados restringido, as pessoas lidas servem só para o alcance da cláusula (citedPeople) e não são devolvidas.
+  const objections = pages.flatMap((p) => objectionsIn(p));
+  if (stopped) return { status: "objection", note: "leitura de pessoas interrompida: oposição declarada ao uso comercial dos dados", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [], citedPeople: [...people.values()].map((x) => ({ name: x.name })), objections, requests };
   if (!people.size && textLen < 300 && /<script/i.test(home.html)) return { status: "js_required", note: "o site monta o conteúdo por JavaScript, que o Compass não executa: leitura incompleta", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [], objections, requests };
   return { status: people.size ? "ok" : "none_found", note: people.size ? null : "nenhuma pessoa com cargo publicado nas páginas lidas", pages: pages.map((p) => ({ url: p.url, status: p.status })), people: [...people.values()], objections, requests };
 }

@@ -52,6 +52,8 @@ export async function researchChannels(env, actor, rid, c, deps = {}) {
   }
   if (r.objections?.length || (r.pages ?? []).length)
     await recordObjections(env, actor, rid, c, r.objections ?? [], { okUrls: (r.pages ?? []).filter((p) => p.status === 200).map((p) => p.url), at });
+  // Leitura interrompida pela oposição ao uso dos dados: só a cláusula foi registrada; nenhum canal, nenhuma situação nova.
+  if (r.status === "objection") return { companyId: c.id, status: "objection", reused: false, added: 0, updated: 0, missing: 0, requests: r.requests ?? 0, note: r.note };
   if (r.objections?.length && dataUseBlocked(await objectionsFor(env, tenant, c.id)).company) {
     r.channels = [];
     r.note = "oposição declarada ao uso comercial dos dados encontrada nas páginas lidas: canais não cadastrados";

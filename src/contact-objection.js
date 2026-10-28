@@ -29,7 +29,7 @@ const RIGHT_TO_OBJECT = /\b(sie haben das recht|recht auf widerspruch|widerspruc
 const UNSUBSCRIBE = /\b(newsletter\w*|abmelden|abbestellen|unsubscribe|opt-?out|descadastr\w*|darse de baja|cancelar la suscripción|disiscriv\w*|désinscri\w*|afmelden)\b/i;
 const COPYRIGHT = /\b(urheber\w*|copyright|vervielf(ä|ae)ltigung|direitos autorais|derechos de autor|diritto d'autore|droits d'auteur|auteursrecht)\b/i;
 const OWN_PRACTICE = /\b(findet nicht statt|geben (wir )?(keine|nicht)|we do not (sell|share|pass)|não (vendemos|compartilhamos)|no (vendemos|compartimos)|non (vendiamo|cediamo)|nous ne (vendons|partageons))\b/i;
-const THIRD_SUBJECT = /\b(der nutzer|die nutzerin|der besucher|sie|the user|the visitor|you|o usuário|o visitante|el usuario|el visitante|l'utente|il visitatore|l'utilisateur|le visiteur|google|facebook|meta|dritte\w*|third part(y|ies))\b/i;
+const THIRD_SUBJECT = /\b(der nutzer|die nutzerin|der besucher|die besucherin|the user|the visitor|o usuário|o visitante|el usuario|el visitante|l'utente|il visitatore|l'utilisateur|le visiteur|unsere kunden|kunden|kundinnen|customers|clients|clientes|clienti|partner\w*|agentur|agency|agencia|agência|agenzia|agence|lieferanten|suppliers|fornecedores|proveedores|google|facebook|meta|dritte\w*|third part(y|ies)|terceiros|terceros|terzi|tiers)\b|\b(sagt|says|said|diz|dice|dit)\b/i;
 const CONDITION = /\b(es sei denn|au(ß|ss)er|sofern (nicht|kein\w*)|ohne vorherige|unless|except (where|with|if)|without (prior|our)|salvo (se|que|quando|cuando)?|a menos que|exceto|excepto|sin (el |la )?(previo|previa|consentimiento)|a meno che|senza (il )?previo|sauf|à moins que|tenzij|zonder voorafgaande)\b/i;
 const WRITTEN_CONSENT = /\b(schriftlich\w* einwilligung|einwilligung|zustimmung|consent|consentimento|consentimiento|consenso|consentement|toestemming)\b/i;
 const EXISTING_RELATION = /\b(gesch(ä|ae)ftsbeziehung|business relationship|relação comercial|relación comercial|rapporto commerciale|relation commerciale|zakelijke relatie)\b/i;
@@ -72,41 +72,64 @@ export function classifySentence(sn) {
     if (EXISTING_RELATION.test(sn)) conditions.push("relação comercial já existente");
     if (!conditions.length) conditions.push("exceção mencionada na fonte, sem tipo reconhecido (ler o trecho)");
   }
-  const status = third || (!own && !impersonal) ? "review" : "identified";
-  return { status, activities, channels, subjects: subjects.length ? subjects : ["company"], person, conditions, reason: third ? "sujeito da frase não é a própria empresa (visitante ou terceiro): conferir" : status === "review" ? "sujeito da oposição não identificado com segurança" : "a própria empresa declara a oposição, com verbo de oposição/proibição e finalidade comercial na mesma frase" };
+  // Terceiro (visitante, cliente, agência, outro serviço) ou sujeito indeterminado: a frase NÃO é atribuída à empresa;
+  // fica registrada como dúvida para revisão, sem bloquear a empresa (revisão de 2026-10-27). Pessoa nomeada como
+  // sujeito fica com ela.
+  if (third || (!own && !impersonal && !(person && subjects.includes("person")))) {
+    return { status: "review", activities, channels, subjects: [third ? "third_party" : "undetermined"], person: null, conditions, reason: third ? "o sujeito da frase é um terceiro (visitante, cliente, agência ou outro serviço): não é oposição da empresa; registrada como dúvida, sem bloqueio" : "sujeito da frase não identificado: dúvida registrada, sem afirmar oposição da empresa e sem bloqueio" };
+  }
+  return { status: "identified", activities, channels, subjects: subjects.length ? subjects : ["company"], person, conditions, reason: subjects.includes("person") && !subjects.includes("company") ? "a pessoa citada declara a oposição na própria frase" : "a própria empresa declara a oposição, com verbo de oposição/proibição e finalidade comercial na mesma frase" };
 }
 
-// Texto de uma página → oposições da página, uma por frase (com o trecho original, a referência e o resumo).
-export function detectObjections(text, { url = null, lang = null } = {}) {
+// Parágrafos da página (blocos de HTML), para ler as frases com o contexto em que foram publicadas.
+export function paragraphsOf(html) {
+  return String(html ?? "").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ").replace(/<\/(p|div|li|h\d|td|tr|section|article|dd|dt)>/gi, "\n").replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .split("\n").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+// Página → oposições, uma por frase, lidas por parágrafo: a condição de uma frase vizinha não se perde. Sem html,
+// o texto inteiro é um parágrafo.
+export function detectObjections(text, { url = null, lang = null, html = null } = {}) {
   const out = [];
-  for (const sn of sentences(text)) {
-    const c = classifySentence(sn);
-    if (!c) continue;
-    out.push({ ...c, quote: sn.slice(0, 600), url, lang, summary: summaryPt(c, lang) });
+  for (const para of html ? paragraphsOf(html) : [String(text ?? "")]) {
+    const sns = sentences(para);
+    const conditional = sns.filter((x) => CONDITION.test(x) && (WRITTEN_CONSENT.test(x) || EXISTING_RELATION.test(x) || OBJECT_VERB.test(x)));
+    for (const sn of sns) {
+      const c = classifySentence(sn);
+      if (!c) continue;
+      const siblings = conditional.filter((x) => x !== sn);
+      const contextConditions = siblings.length ? [...new Set(siblings.flatMap((x) => [WRITTEN_CONSENT.test(x) ? "consentimento prévio (por escrito, quando a fonte diz)" : null, EXISTING_RELATION.test(x) ? "relação comercial já existente" : null].filter(Boolean)))] : [];
+      const conditionScope = c.conditions.length ? "this_sentence" : contextConditions.length ? "context_uncertain" : "none_found";
+      const o = { ...c, contextConditions, conditionScope, quote: sn.slice(0, 600), url, lang };
+      out.push({ ...o, summary: summaryPt(o, lang) });
+    }
   }
   return out;
 }
 
 const ACTIVITY_PT = { contact: "receber publicidade ou contato comercial", data_use: "uso comercial dos dados (inclusive para prospecção)" };
 const CHANNEL_PT = { all: "todos os canais", legal_notice_contacts: "os dados de contato publicados no aviso legal", email: "e-mail", phone: "telefone" };
-const SUBJECT_PT = { company: "a empresa", persons_on_site: "as pessoas citadas no site", person: "a pessoa citada" };
+const SUBJECT_PT = { company: "a empresa", persons_on_site: "as pessoas citadas no site", person: "a pessoa citada", third_party: "um terceiro (não a empresa)", undetermined: "sujeito não identificado" };
 const LANG = { de: "alemão", it: "italiano", fr: "francês", nl: "neerlandês", en: "inglês", es: "espanhol", pt: "português" };
 // Resumo em português, marcado como resumo traduzido quando a fonte é de outro idioma (nunca citação).
 export function summaryPt(c, lang) {
   const who = c.subjects.map((x) => (x === "person" && c.person ? `${SUBJECT_PT.person} (${c.person})` : SUBJECT_PT[x])).join(" e ");
   const tr = lang && lang !== "pt" ? ` (resumo traduzido do ${LANG[lang] ?? lang})` : "";
-  return `${c.status === "identified" ? "Oposição declarada" : "Cláusula a revisar"}: ${who} — ${c.activities.map((a) => ACTIVITY_PT[a]).join("; ")}; alcance: ${c.channels.map((x) => CHANNEL_PT[x]).join(", ")}${c.conditions.length ? `; condições citadas: ${c.conditions.join("; ")}` : ""}${tr}.`;
+  const ctx = c.conditionScope === "context_uncertain" ? `; nenhuma condição nesta frase, mas o mesmo parágrafo cita ${(c.contextConditions ?? []).join(" e ")} — se valem para esta frase fica a confirmar` : c.conditionScope === "none_found" ? "; nenhuma condição encontrada no parágrafo lido" : "";
+  return `${c.status === "identified" ? "Oposição declarada" : "Dúvida registrada"}: ${who} — ${c.activities.map((a) => ACTIVITY_PT[a]).join("; ")}; alcance: ${c.channels.map((x) => CHANNEL_PT[x]).join(", ")}${c.conditions.length ? `; condições citadas: ${c.conditions.join("; ")}` : ""}${ctx}${tr}.`;
 }
 
 // Interpretação operacional: o que o Compass bloqueia por causa desta oposição (servidor; src/objections.js).
 export function operationalEffect(o) {
   const blocks = [];
+  if (o.subjects.some((x) => x === "third_party" || x === "undetermined")) return [];
   if (o.activities.includes("contact") || o.activities.includes("data_use")) {
     if (o.subjects.includes("company") && o.channels.includes("all")) blocks.push("qualquer contato comercial com a empresa, inclusive a ficha de identificação pelo canal geral");
     else if (o.subjects.includes("company")) blocks.push(`contato comercial pelos canais citados (${o.channels.map((x) => CHANNEL_PT[x]).join(", ")})`);
-    if (o.subjects.includes("persons_on_site")) blocks.push("contato com as pessoas citadas no site");
+    if (o.subjects.includes("persons_on_site")) blocks.push("contato com as pessoas identificadas como citadas nas páginas lidas (as demais: alcance a confirmar)");
     if (o.subjects.includes("person")) blocks.push(`contato com a pessoa citada${o.person ? ` (${o.person})` : ""}`);
   }
-  if (o.activities.includes("data_use")) blocks.push(`uso dos dados para prospecção: pesquisa e cadastro de pessoas${o.subjects.includes("company") ? ", leitura e cadastro de canais da empresa" : ""}`);
+  if (o.activities.includes("data_use")) blocks.push(`uso dos dados para prospecção: pesquisa e cadastro de pessoas${o.subjects.includes("company") ? ", leitura e cadastro de canais da empresa" : ""} (registro de evidências, correção cadastral e histórico continuam)`);
   return blocks;
 }
