@@ -40,10 +40,10 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 **Compliance, contato e envio:**
 - compliance: sanções, supressões, T11, oposição e exclusão pelo titular (inclusive evidências);
 - fichas com aprovação por hash;
-- envio pela ponte com os estados A2, A5 e A6 corrigidos; ponte 0.3.2, que não foi instalada;
+- envio pela ponte com os estados A2, A5 e A6 corrigidos e trava de instância sem corrida; ponte 0.3.3, que não foi instalada;
 - identidade do destinatário (A7): parte local exata e domínio sem maiúsculas no Worker, na ponte e no diário. Versões geradas antes da correção ficam bloqueadas (`recipient_unverified`) até nova versão e aprovação (`revisao-2026-10-22/A7-CAIXA-DESTINATARIO-20261028.md`).
 
-**Verificação:** suíte completa `npm run check` com 734 + 2 + 56, sem falhas (28/10, depois do A7).
+**Verificação:** suíte completa `npm run check` com 736 + 2 + 62, sem falhas (28/10, depois dos inconclusivos).
 
 ## Ainda não verificado no Worker
 
@@ -64,7 +64,7 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 
 A sequência completa, com detecção de falha e reversão do código sem restaurar o banco, está em `LEITOR-SITES-20261028.md` §8.
 
-A ponte 0.3.2 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-INTEGRADO-20261028.md` §6).
+A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-INTEGRADO-20261028.md` §6).
 
 ## Achados
 
@@ -72,7 +72,12 @@ A ponte 0.3.2 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 - A1: exclusão de `person_evidence`.
 - A3 e A4: aviso legal e conciliação pelo leitor seguro.
 - A2, A5 e A6: estados da ponte (não instalada).
-- A7: caixa da parte local na identidade do destinatário (28/10). Ao publicar o Worker, passos aprovados em versões antigas ficam bloqueados até nova aprovação.
+- A7: caixa da parte local na identidade do destinatário (28/10); compatibilidade testada na ordem de atualização e na reversão. Ao publicar o Worker, passos aprovados em versões antigas ficam bloqueados até nova aprovação (contagem prévia: `scripts/conferencia-envio-publicacao.sql`, não executada).
+- Inconclusivos (28/10, `revisao-2026-10-22/INCONCLUSIVOS-20261028.md`):
+  - nome da pessoa na oposição depois da exclusão;
+  - CNPJ de outra entidade publicado no próprio site da candidata;
+  - corrida na trava da ponte;
+  - registros fora do formato: comportamento correto, com teste da aprovação acrescentado.
 - Política única de transporte.
 - Desperdícios de lotes sem transporte.
 - **Integração do executor (28/10):**
@@ -84,12 +89,8 @@ A ponte 0.3.2 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 **Abertos:**
 - **Leitura de sites:** conciliação recebida depois do encerramento de 7 dias exige nova execução.
 - **Lote internacional de pessoas:** ainda não acompanha uma leitura pendente pedida por outro fluxo.
-- **Inconclusivos:**
-  - nome cifrado na oposição depois da exclusão (decisão pendente);
-  - CNPJ por site redirecionado (a Receita não foi conferida);
-  - corrida na trava da ponte;
-  - registros reais fora do formato.
 - **Regra de pertencimento de e-mail** de domínio-pai ou subdomínio.
+- **Registros reais fora do formato:** quantos existem na produção depende de consulta autorizada.
 - **Externos:**
   - direito de armazenamento da Brave e orçamento entre máquinas;
   - lista do MAPA mais nova que 21/07/2026;
@@ -97,6 +98,6 @@ A ponte 0.3.2 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 ## Próxima ação
 
-Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Até lá, as tarefas locais independentes são os inconclusivos que dependem só de código.
+Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
 
-O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `fe7bdd3` antecede a correção do A7: nenhum ZIP novo foi gerado.
+O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `fe7bdd3` antecede o A7 e os inconclusivos: nenhum ZIP novo foi gerado.

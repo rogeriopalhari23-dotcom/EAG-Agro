@@ -4584,3 +4584,15 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - contraprova com o código de `fe7bdd3`: 3 falhas pelo comportamento (transporte chamado);
   - A2, A5, A6, retentativa e cópia sem mudança de comportamento; só o formato da etiqueta mudou no teste do A5.
 - O pacote `fe7bdd3` antecede esta correção. Nenhum ZIP novo, publicação, migração, instalação da ponte, Brave, gasto, contato ou envio real.
+
+## 2026-10-28 — Inconclusivos da revisão e compatibilidade do A7 (só local)
+
+- **Detalhe:** `revisao-2026-10-22/INCONCLUSIVOS-20261028.md` e `A7-CAIXA-DESTINATARIO-20261028.md` §3.
+- **Corrigidos (reproduzidos antes, com contraprova no código anterior):**
+  - a oposição de pessoa nomeada guardava o nome em texto claro (resumo, interpretação), além do nome e do trecho cifrados, depois da exclusão e do descarte; agora sai o nome, e o hash que bloqueia fica;
+  - o CNPJ de outra entidade publicado no próprio site da candidata era cadastrado com o site dela; agora a razão social ou o nome fantasia precisa ser o da candidata, senão vira exceção;
+  - a trava da ponte: saída apagando trava de outro, trava vazia apagada e dois ativos na retomada concorrente; ponte 0.3.3 com `bridge/src/lock.js`.
+- **Já correto:** registros fora do formato bloqueados com motivo e intactos; acrescentado o teste da recusa na aprovação e a consulta `scripts/conferencia-envio-publicacao.sql` (só leitura, não executada).
+- **Compatibilidade do A7 testada:** Worker `719b444` + ponte 0.2.1 → Worker novo → ponte 0.3.3 → reversão, num só D1.
+- **Suíte:** `npm run check` com 736 + 2 + 62, sem falhas.
+- Nenhuma publicação, produção, migração remota, instalação da ponte, Brave, gasto, contato, SMTP real ou ZIP novo.

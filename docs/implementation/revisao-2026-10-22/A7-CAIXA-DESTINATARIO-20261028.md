@@ -53,9 +53,25 @@ Nada é reescrito, reaprovado nem enviado a outro endereço.
 
 **Efeito ao publicar o Worker (não feito):** todo passo aprovado em versão gerada antes desta correção fica `recipient_unverified` até que haja nova versão e nova aprovação. O código não distingue um retrato antigo correto de um alterado, porque o hash antigo não guarda a caixa. Antes de decidir a publicação, é preciso conferir quantos passos aprovados ainda pendentes existem.
 
-**Ordem:** a mesma de `FLUXO-INTEGRADO-20261028.md` §6, primeiro o Worker e depois a ponte. Combinações, pela leitura do código (não testadas nesta etapa):
-- **Ponte 0.2.1 com Worker novo:** a conferência exata é do Worker.
-- **Ponte 0.3.2 com Worker antigo:** o código `recipient_unverified` chega como `indeterminate`, sem reenvio.
+**Ordem:** a mesma de `FLUXO-INTEGRADO-20261028.md` §6, primeiro o Worker e depois a ponte.
+
+**Combinações testadas (28/10):** `artefatoscompat-a7.test.mjs` e `compat-a7.log`, fora do repositório. Um único D1 percorre as fases, com o Worker `719b444` e a ponte 0.2.1 tirados do próprio commit de produção (dependências atuais por junção).
+
+| Fase | Combinação | Resultado |
+| --- | --- | --- |
+| P0, produção | Worker `719b444` + ponte 0.2.1 | aprovações antigas; X com o passo 1 aceito; Y com o passo 1 em falha temporária (reserva antiga, sem etiqueta) |
+| P1, Worker publicado | Worker novo (migrações 0050–0057 no mesmo banco) + ponte 0.2.1 | todos os passos de aprovações antigas ficam `recipient_unverified`, inclusive a retentativa de Y. Transporte não chamado; intervalo, teto diário e contagem de envios sem mudança (o teto conta só os aceitos). O passo aceito continua aceito. Nova versão e aprovação humana de X: o passo 1 não sai de novo e o passo 2 sai uma vez. A aprovação nova de Z sai uma vez |
+| P2, ponte atualizada | Worker novo + ponte 0.3.3, mesmo diário | Y, com nova versão e aprovação, sai uma vez. Queda da 0.2.1 depois do SMTP aceitar e antes do aviso: a 0.3.3 informa o aceite, sem repetir e sem "não enviado". Troca só da caixa da parte local de Z: `recipient_not_approved`, sem transporte |
+| R, reversão | Worker `719b444` com o banco migrado + ponte 0.3.3 | o Worker antigo funciona sobre as tabelas novas e envia os passos das aprovações novas. Passos bloqueados continuam bloqueados |
+
+Em todas as fases, os envelopes foram só os três endereços aprovados, exatamente como gravados.
+
+**Impacto da reversão:**
+- Voltar o Worker perde a conferência exata. O código anterior aceita a outra caixa da parte local (contraprova da seção 4).
+- A ponte 0.3.3 ainda barra a troca entre reservas do mesmo passo.
+- Nada é desbloqueado nem reaprovado.
+
+**Fora do teste:** ordem invertida (ponte antes do Worker), que a documentação não prevê.
 
 ## 4. Testes
 
