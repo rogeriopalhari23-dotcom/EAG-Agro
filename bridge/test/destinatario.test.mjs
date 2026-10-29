@@ -168,6 +168,35 @@ test("Destinatário: cadastro histórico fora do formato fica pendente com o mot
   }
 });
 
+test("Destinatário: cadastro histórico fora do formato recusa a aprovação; a conferência de publicação conta sem expor endereço", async (t) => {
+  const ctx = setup();
+  t.after(ctx.close);
+  const r0 = await ready(ctx);
+  const old = "teste(interno)@eag-teste.example";
+  await tamper(ctx, r0.dm, old, { together: true });
+  const a = await r0.approve();
+  assert.deepEqual([a.status, a.data.error.code, a.data.error.details?.problem], [409, "email_address_unsupported", "quoted_or_comment"]);
+  assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM send_outbox").get().n, 0);
+  const stored = ctx.DB.raw.prepare("SELECT email_encrypted FROM contacts WHERE id=?").get(r0.dm).email_encrypted;
+  assert.equal(await decryptPii(stored, ctx.env), old, "registro preservado, sem correção silenciosa");
+  // Consulta de conferência (scripts/conferencia-envio-publicacao.sql): só leitura e agregada, num cenário com um passo
+  // bloqueado por formato e outro aprovado pendente.
+  const ctx2 = setup();
+  t.after(ctx2.close);
+  const r2 = await ready(ctx2);
+  assert.equal((await r2.approve()).status, 200);
+  await tamper(ctx2, r2.dm, old);
+  ctx2.env.INTERNAL_TEST_RECIPIENTS = old;
+  await runCycle(bridgeDeps(ctx2));
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync(new URL("../../scripts/conferencia-envio-publicacao.sql", import.meta.url), "utf8");
+  assert.doesNotMatch(sql.replace(/--.*$/gm, ""), /(insert|update|delete|drop|alter|create|replace)/i, "só leitura");
+  const out = sql.replace(/--.*$/gm, "").split(";").map((q) => q.trim()).filter(Boolean).flatMap((q) => ctx2.DB.raw.prepare(q).all());
+  assert.ok(out.some((r) => r.block_reason === "email_address_unsupported:quoted_or_comment" && r.passos >= 1), JSON.stringify(out));
+  assert.ok(out.some((r) => /antes/.test(r.conferencia) && r.passos >= 1));
+  assert.doesNotMatch(JSON.stringify(out), /@|[0-9a-f]{32}/, "sem endereço nem hash");
+});
+
 test("Destinatário: retentativa mantém o destinatário aprovado; troca entre tentativas é barrada antes do SMTP", async (t) => {
   const ctx = setup();
   t.after(ctx.close);

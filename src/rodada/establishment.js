@@ -129,6 +129,11 @@ export function conciliate(est, registryRecord) {
     // mudança de titularidade (notícia de venda não basta para dar como concluída, nem para descartar).
     if (est.hints?.idBasis && registryRecord.legalName && !est.names.some((n) => sameLegalName(n, registryRecord.legalName)))
       pending.push(`Razão social do cadastro (${registryRecord.legalName}) difere da lista oficial e do registro (${est.names.join(" / ")}): possível mudança de titularidade, conciliar.`);
+    // CNPJ lido no site da candidata (fonte própria, sem redirecionamento para outro host): dígitos válidos não ligam o
+    // número a ela; o site pode publicar o CNPJ da agência que o fez ou de outra empresa do grupo. A razão social ou o nome
+    // fantasia do cadastro precisa ser o nome da candidata; senão fica exceção para conciliar (não é cadastrada sozinha).
+    else if (est.hints?.fromSite && registryRecord.legalName && !est.names.some((n) => sameLegalName(n, registryRecord.legalName) || (registryRecord.tradeName && sameLegalName(n, registryRecord.tradeName))))
+      pending.push(`Razão social do cadastro (${registryRecord.legalName}${registryRecord.tradeName ? `, nome fantasia ${registryRecord.tradeName}` : ""}) difere do nome da candidata cujo site publica o CNPJ (${est.names.join(" / ")}): o CNPJ pode ser de outra entidade (agência, controladora); conciliar.`);
   }
   return pending;
 }

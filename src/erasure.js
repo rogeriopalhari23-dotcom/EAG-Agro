@@ -150,6 +150,23 @@ const EVIDENCE_OF_COMPANY = "(company_id=? OR person_id IN (SELECT id FROM perso
 // mode "request": pedido do titular (supressão do e-mail, plano dos telefones, registro próprio de exclusão).
 // mode "discard": descarte da empresa (C1): mesma eliminação dos dados pessoais, SEM supressão (descarte não é
 // oposição), sem plano de telefone e sem registro individual (o descarte tem o seu).
+// Oposição de pessoa nomeada (0054): o hash do nome nesta empresa continua, porque é o que impede novo contato com ela
+// (regra da própria oposição; R9.1.2). Saem o nome cifrado, o nome gravado no resumo e na interpretação e o trecho
+// original que o contém (R23.5; C1 no descarte). Alcance, fonte, datas e demais linhas ficam. hashes=null: todas as
+// pessoas nomeadas da empresa (descarte). Linha já tratada (sem nome) não é regravada; a releitura da mesma frase só
+// atualiza datas e hashes (recordObjections), então não traz o nome de volta.
+async function objectionNameStatements(env, tenant, companyId, hashes, marker) {
+  if (!companyId || (hashes && !hashes.length)) return [];
+  const rows = (await s(env, "SELECT id,person_name_hash,person_name_encrypted,summary_pt,interpretation FROM contact_objections WHERE tenant_id=? AND company_id=? AND person_name_encrypted IS NOT NULL", tenant, companyId).all()).results;
+  const st = [];
+  for (const r of rows.filter((x) => !hashes || hashes.includes(x.person_name_hash))) {
+    const name = await decryptPii(r.person_name_encrypted, env);
+    const strip = (v) => (name ? String(v).split(` (${name})`).join("").split(name).join("[nome excluído]") : v);
+    st.push(s(env, "UPDATE contact_objections SET person_name_encrypted=NULL,quote_encrypted=?,summary_pt=?,interpretation=? WHERE id=?", marker, strip(r.summary_pt), strip(r.interpretation), r.id));
+  }
+  return st;
+}
+
 async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash: knownHash = null, erasedAt = null, reapply = false, phoneClassification = new Map(), mode = "request" } = {}) {
   const request = mode === "request";
   const tenant = actor.tenant_id;
@@ -211,6 +228,10 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
 
   const marker = await encryptPii(PURGED, env);
   const ph = (a) => a.map(() => "?").join(",");
+  // Hashes do nome desta pessoa nesta empresa: os das pessoas pesquisadas ligadas ao contato e o do nome do contato.
+  const fullName = c?.full_name_encrypted && c.contact_kind !== "company_channel" ? await decryptPii(c.full_name_encrypted, env) : null;
+  const personHashes = [...new Set([...candidates.results.map((r) => r.name_hash).filter((h) => !String(h).startsWith("purged:")), ...(fullName && company.results[0] ? [await nameHash(env, tenant, company.results[0].id, fullName)] : [])])];
+  const objectionSt = await objectionNameStatements(env, tenant, company.results[0]?.id, personHashes, marker);
   const st = [
     s(
       env,
@@ -250,6 +271,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     // Leituras de pessoas e do aviso legal pedidas ao executor (src/site-reader.js) para a empresa: saem, para que um
     // resultado antigo não recrie a pessoa excluída ao chegar.
     ...(company.results[0] ? cancelSiteReadsStatements(env, tenant, { companyId: company.results[0].id, origin: siteOrigin(company.results[0].website), kinds: ["people_site", "impressum"] }) : []),
+    ...objectionSt,
     s(env, "UPDATE contact_verifications SET source_reference=NULL WHERE tenant_id=? AND contact_id=?", tenant, contactId),
     ...logs.results.map((l) => s(env, "UPDATE send_log SET detail=? WHERE id=?", redactAddresses(l.detail), l.id)),
     ...resolved.results.map((r) => s(env, "UPDATE send_outbox SET resolved_reason=? WHERE id=?", redactAddresses(r.resolved_reason), r.id)),
@@ -278,6 +300,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     inboundPurged: ownIds.length,
     sendLogRedacted: logs.results.length + resolved.results.length,
     impressumCacheTrimmed: !!impressum,
+    objectionNamesRemoved: objectionSt.length,
     personEvidenceDeleted: evidence.results[0]?.n ?? 0,
     suppressed: !!hash && request,
   };
@@ -432,6 +455,8 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
   const marker = await encryptPii(PURGED, env);
   const peopleLeft = (await s(env, "SELECT COUNT(*) n FROM person_candidates WHERE tenant_id=? AND company_id=? AND name_hash NOT LIKE 'purged:%'", tenant, companyId).first()).n;
   const evidenceLeft = (await s(env, `SELECT COUNT(*) n FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_COMPANY}`, tenant, companyId, tenant, companyId).first()).n;
+  // Pessoas nomeadas em oposições da empresa ainda sem contato purgado acima: mesmo tratamento (C1), restrição mantida.
+  const objectionSt = await objectionNameStatements(env, tenant, companyId, null, marker);
   const r = await commit(env, [
     // Pessoas de compras sem contato (ou ainda não purgadas): mesmos campos da exclusão; terceiros de outras empresas não.
     s(
@@ -439,6 +464,7 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
       "UPDATE person_candidates SET name_encrypted=?,name_hash='purged:'||id,relevance=?,title_encrypted=NULL,email_encrypted=NULL,email_source_url=NULL,phone_encrypted=NULL,phone_source_url=NULL,purchase_note=NULL,purchase_source_url=NULL,source_url='purged',status='dismissed',dismiss_reason='company_discarded' WHERE tenant_id=? AND company_id=? AND name_hash NOT LIKE 'purged:%'",
       marker, PURGED, tenant, companyId,
     ),
+    ...objectionSt,
     // Evidência por dimensão (0053) das pessoas desta empresa, no mesmo lote da purga dos candidatos.
     s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_COMPANY}`, tenant, companyId, tenant, companyId),
     // Tarefas da empresa: roteiro, canal, próxima ação, telefone, resultado (notas) e histórico de edição.
@@ -463,7 +489,7 @@ export async function discardCompanyData(env, actor, rid, companyId, { reason, d
       tenant, companyId, when, rid, reapply ? at : null,
     ),
     auditStatement(env, actor, rid, reapply ? "company.discard_reapplied" : "company.discarded", "company", companyId, {
-      reason, previousStatus: c.pipeline_status, contactsPurged, peopleWithoutContactPurged: peopleLeft, personEvidenceDeleted: evidenceLeft, impressumPurged, impressumShared,
+      reason, previousStatus: c.pipeline_status, contactsPurged, peopleWithoutContactPurged: peopleLeft, personEvidenceDeleted: evidenceLeft, objectionNamesRemoved: objectionSt.length, impressumPurged, impressumShared,
     }),
   ]);
   return { id: companyId, status: "inactive", contactsPurged, peopleWithoutContactPurged: peopleLeft, personEvidenceDeleted: evidenceLeft, impressumPurged, impressumShared, suppressionsCreated: 0, results: r.length };

@@ -4,14 +4,15 @@
 //      node src/main.js --once     (um ciclo e sai)
 //      node src/main.js --check    (só confere Compass, SMTP e IMAP, sem enviar)
 //      node src/main.js --mailbox-only  (só a caixa: estado da INBOX e login SMTP, sem Compass e sem enviar)
-import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { compassClient } from "./compass.js";
 import { smtpClient, imapClient } from "./mail.js";
 import { openJournal } from "./journal.js";
 import { runCycle } from "./cycle.js";
+import { acquireInstanceLock } from "./lock.js";
 
-const VERSION = "eag-mail-bridge/0.3.2"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado; 0.3.0 (2026-10-28): destinatário efetivo conferido contra o entregue (formato, envelope, To, sem Cc/Bcc) e contra reservas anteriores do passo no diário; 0.3.1 (2026-10-28): recusa anterior ao SMTP informada como tal, etiqueta com identificação da chave, passo já aceito nunca vira "não enviado"; 0.3.2 (2026-10-28): etiqueta do diário pela identidade do destinatário (parte local exata, domínio sem maiúsculas — A7)
+const VERSION = "eag-mail-bridge/0.3.3"; // 0.2.0 (2026-10-14): cópia interna D5-a, diário de cópias, aceitação parcial indeterminada; 0.2.1 (2026-10-15): horário do aceite SMTP no diário e no resultado; 0.3.0 (2026-10-28): destinatário efetivo conferido contra o entregue (formato, envelope, To, sem Cc/Bcc) e contra reservas anteriores do passo no diário; 0.3.1 (2026-10-28): recusa anterior ao SMTP informada como tal, etiqueta com identificação da chave, passo já aceito nunca vira "não enviado"; 0.3.2 (2026-10-28): etiqueta do diário pela identidade do destinatário (parte local exata, domínio sem maiúsculas — A7); 0.3.3 (2026-10-28): trava de instância criada já com o PID, retomada exclusiva e liberação só pelo dono (src/lock.js)
 const env = process.env;
 function secret(name) {
   if (env.CREDENTIALS_DIRECTORY) {
@@ -77,33 +78,10 @@ const deps = {
 
 // Uma única instância por diário (evita dois processos enviando pela mesma caixa).
 mkdirSync(dirname(cfg.journalPath), { recursive: true });
-// A trava guarda o PID: depois de queda (sem apagar a trava), o próximo início a retoma se o processo não existe mais.
-const lockPath = `${cfg.journalPath}.lock`;
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-};
-let lockFd;
-try {
-  lockFd = openSync(lockPath, "wx");
-} catch {
-  const pid = Number(readFileSync(lockPath, "utf8").trim());
-  if (pid && pid !== process.pid && alive(pid)) throw new Error(`Outra instância da ponte está ativa (PID ${pid}).`);
-  unlinkSync(lockPath);
-  lockFd = openSync(lockPath, "wx");
-}
-writeFileSync(lockFd, String(process.pid));
-const release = () => {
-  try {
-    closeSync(lockFd);
-    unlinkSync(lockPath);
-  } catch {}
-};
-process.on("exit", release);
+// A trava guarda o PID: depois de queda (sem apagar a trava), o próximo início a retoma se o processo não existe mais
+// (regras e limites em src/lock.js).
+const lock = acquireInstanceLock(`${cfg.journalPath}.lock`);
+process.on("exit", () => lock.release());
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(0));
 deps.journal = openJournal(cfg.journalPath);
 

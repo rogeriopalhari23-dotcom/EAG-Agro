@@ -264,3 +264,71 @@ test("Motor de prospecção: site da candidata que redireciona para outra entida
   assert.ok(j.events.some((e) => e.step === "conciliate" && /redireciona para outro domínio/.test(e.message)), JSON.stringify(j.events.filter((e) => e.step === "conciliate")));
   assert.equal(j.summary.registered, 2, "as outras duas candidatas com CNPJ publicado seguem normais");
 });
+
+// Inconclusivo da revisão de 4fed1a5 (28/10): CNPJ de OUTRA entidade publicado no próprio site da candidata (mesmo host,
+// sem redirecionamento): agência que fez o site ou controladora. Dígitos válidos não ligam o CNPJ à candidata.
+async function nationalWithSite(t, page) {
+  const ctx = setup();
+  const w = simulatedWorld({ cityAt: nearestMunicipality(ctx.DB) });
+  const AGENCY = w.cnpjFrom("agencia-pixel.previa.invalid");
+  let target = null;
+  const net = async (input, init = {}) => {
+    const u = new URL(String(input));
+    if (!target && u.pathname === "/" && /\.previa\.invalid$/.test(u.host) && !/^(fora-do-ar|sem-cnpj)/.test(u.host)) target = u.host;
+    if (u.host === target && u.pathname === "/") {
+      const own = w.cnpjFrom(target), r = w.registry.get(own);
+      // A agência existe na Receita (simulada), na mesma cidade da candidata (o raio não a separa).
+      w.registry.set(AGENCY, { name: "AGENCIA PIXEL DIGITAL LTDA (FICTÍCIA)", city: r.city, uf: r.uf, size: "Micro Empresa" });
+      const fmt = (d) => `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+      return new Response(page({ own: fmt(own), agency: fmt(AGENCY), host: target }), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return (await w.fetch(input, init)) ?? Promise.reject(new Error(`rede bloqueada no teste: ${u}`));
+  };
+  const real = globalThis.fetch;
+  globalThis.fetch = net;
+  t.after(() => ((globalThis.fetch = real), ctx.close()));
+  ctx.env.WEB_SITE_FETCH = simulatedSiteTransport(net);
+  for (const sid of ["source-ofac-sdn", "source-cgu-ceis", "source-cgu-cnep"]) {
+    const v = await ctx.api(`/api/sanctions/sources/${sid}/versions`, "POST", { contentHash: createHash("sha256").update(sid).digest("hex"), recordCount: 1, downloadedAt: new Date().toISOString() });
+    await ctx.api(`/api/sanctions/versions/${v.data.id}/entries`, "POST", { entries: [{ primaryName: "Nome Sem Relação (fictício)" }] });
+    await ctx.api(`/api/sanctions/versions/${v.data.id}/finish`, "POST", {});
+  }
+  assert.equal((await ctx.api("/api/prospect/policy", "POST", { confirm: true, reference: "Decisão de teste (fictícia)" })).status, 201);
+  const run = async () => {
+    const job = (await ctx.api("/api/prospect/jobs", "POST", { market: "national", productId: "product-05", location: { region: "MG", municipality: "Guaxupé" }, radius: { value: 150, unit: "km" } })).data;
+    let clock = Date.now(), j;
+    for (let k = 0; k < 40; k++) {
+      clock += 120_000;
+      ctx.DB.raw.prepare("UPDATE round_source_calls SET called_at=strftime('%Y-%m-%dT%H:%M:%fZ', datetime(called_at,'-2 minutes'))").run();
+      await runJob(ctx.env, job.id, { call: internalCaller(ctx.env, "rid-teste"), fetch: net, now: () => new Date(clock).toISOString() });
+      j = (await ctx.api(`/api/prospect/jobs/${job.id}`)).data;
+      if (["done", "failed", "needs_decision", "paused", "cancelled"].includes(j.status)) break;
+    }
+    return j;
+  };
+  return { ctx, w, AGENCY, run, target: () => target };
+}
+
+test("Conciliação: CNPJ de outra entidade publicado no próprio site da candidata não vira a empresa dela nem recebe o canal", async (t) => {
+  for (const [label, page] of [
+    ["próprio + agência", ({ own, agency, host }) => `<html><body><footer>CNPJ ${own} — <a href="mailto:contato@${host}">contato@${host}</a> · Site desenvolvido por Agência Pixel (fictícia), CNPJ ${agency}</footer></body></html>`],
+    ["só o da agência", ({ agency, host }) => `<html><body><footer><a href="mailto:contato@${host}">contato@${host}</a> · Site desenvolvido por Agência Pixel (fictícia), CNPJ ${agency}</footer></body></html>`],
+  ]) {
+    const { ctx, w, AGENCY, run, target } = await nationalWithSite(t, page);
+    const j = await run();
+    assert.equal(j.status, "done", `${label}: ${JSON.stringify(j.events?.slice(-3))}`);
+    assert.ok(target(), label);
+    const agency = ctx.DB.raw.prepare("SELECT id,legal_name,website FROM companies WHERE registration_id=?").get(AGENCY);
+    assert.equal(agency, undefined, `${label}: a agência não é cadastrada como a candidata do site (${JSON.stringify(agency)})`);
+    const channels = ctx.DB.raw.prepare("SELECT co.registration_id FROM contacts ct JOIN companies co ON co.id=ct.company_id WHERE ct.contact_kind='company_channel' AND ct.source_url LIKE ?").all(`%${target()}%`);
+    assert.ok(channels.every((c) => c.registration_id !== AGENCY), `${label}: canal do site não vai para a agência`);
+    // A agência fica na fila de revisão, com o motivo; o CNPJ da própria candidata (quando publicado) segue normal.
+    const est = ctx.DB.raw.prepare("SELECT needs_review,result_json FROM round_establishments WHERE est_key LIKE ?").get(`%${AGENCY}%`);
+    assert.equal(est?.needs_review, 1, label);
+    assert.match(JSON.parse(est.result_json).pending.join(" "), /difere do nome da candidata cujo site publica o CNPJ/);
+    if (label === "próprio + agência") assert.ok(ctx.DB.raw.prepare("SELECT 1 FROM companies WHERE registration_id=?").get(w.cnpjFrom(target())), "CNPJ da própria candidata cadastrado");
+    // Nova execução da mesma área (leitura do site reaproveitada): a mesma regra, nada novo cadastrado para a agência.
+    assert.equal((await run()).status, "done");
+    assert.equal(ctx.DB.raw.prepare("SELECT COUNT(*) n FROM companies WHERE registration_id=?").get(AGENCY).n, 0, `${label}: reexecução`);
+  }
+});

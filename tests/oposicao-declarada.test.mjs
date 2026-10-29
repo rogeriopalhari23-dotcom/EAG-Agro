@@ -12,7 +12,8 @@ import { researchCompany, nameHash } from "../src/people.js";
 import { researchChannels } from "../src/company-channels.js";
 import { preSendCheck } from "../src/sending.js";
 import { standingRestrictions } from "../src/relations.js";
-import { identifierHash } from "../src/crypto.js";
+import { identifierHash, decryptPii } from "../src/crypto.js";
+import { memoryR2 } from "./helpers/trade.mjs";
 
 const kinds = (t, lang = "de") => detectObjections(t, { lang }).map((o) => [o.status, o.subjects.join("+"), o.channels.join("+"), o.activities.join("+"), o.conditions.length]);
 const GERMAN = /[äöüß]|\b(werbung|widersprech\w*|impressum|einwilligung|geschäftsbeziehung)\b/i;
@@ -196,4 +197,51 @@ test("API: oposição só a contato não bloqueia registro interno nem pesquisa;
   assert.equal(vh2.active, true);
   assert.ok(vh2.items.every((x) => /restrição gravada continua até revisão/.test(x.reclassNote ?? "")));
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM contact_objections WHERE company_id=?").get(h).n, 2);
+});
+
+// Inconclusivo da revisão de 4fed1a5 (28/10): depois da exclusão de dados pessoais (pedido do titular ou descarte da
+// empresa), a oposição da pessoa nomeada continua bloqueando pelo hash do nome nesta empresa (é a regra da própria
+// oposição), mas o nome e o trecho que o contém saem: resumo, interpretação, nome cifrado e trecho cifrado.
+test("Exclusão: oposição de pessoa nomeada mantém o bloqueio pelo hash, sem o nome nem o trecho; reexecução não restaura; outras pessoas e empresas preservadas", async (t) => {
+  const { env, DB, api, mk, person, record, ficha } = await world(t);
+  env.FILES = memoryR2();
+  const MAX = "Herr Max Muster wünscht keine Werbung und keine Kontaktaufnahme zu Werbezwecken.";
+  const CLARA = "Frau Clara Colega wünscht keine Werbung und keine Kontaktaufnahme zu Werbezwecken.";
+  const rows = (co) => DB.raw.prepare("SELECT * FROM contact_objections WHERE company_id=? ORDER BY first_seen_at,id").all(co);
+  const text = async (r) => [r.summary_pt, r.interpretation, r.reason, r.person_name_encrypted ? await decryptPii(r.person_name_encrypted, env) : "", await decryptPii(r.quote_encrypted, env)].join(" | ");
+  const byName = async (co, name) => { for (const r of rows(co)) if ((await text(r)).includes(name) || r.person_name_hash === (await nameHash(env, "eag-internal", co, name))) return r; return null; };
+  const blocked = async (co, name, email) => { const r = await ficha(co, [await person(co, name, email)]); return [r.status, r.data.error?.code]; };
+
+  for (const mode of ["pedido", "descarte"]) {
+    const m = await mk(`Doces Muster ${mode} Ltda. (fictícia)`, `https://muster-${mode}.example/`);
+    const outra = await mk(`Doces Outra ${mode} Ltda. (fictícia)`, `https://outra-${mode}.example/`);
+    await record(m, MAX);
+    await record(m, CLARA);
+    await record(outra, MAX); // homônimo em outra empresa
+    const max = await person(m, "Max Muster", `max.muster@muster-${mode}.example`);
+    const hashMax = await nameHash(env, "eag-internal", m, "Max Muster");
+    const before = { clara: await text(await byName(m, "Clara Colega")), outra: await text(await byName(outra, "Max Muster")), rows: rows(m).length };
+    const r = mode === "pedido"
+      ? await api(`/api/contacts/${max}/delete-personal-data`, "POST", { legalBasis: "Pedido do titular (teste fictício)" })
+      : await api(`/api/companies/${m}/discard`, "POST", { reason: "Descarte de teste (fictício)" });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const row = rows(m).find((x) => x.person_name_hash === hashMax);
+    assert.ok(row, `${mode}: restrição mantida, com o hash do nome nesta empresa`);
+    assert.doesNotMatch(await text(row), /Max|Muster/, `${mode}: nome e trecho da pessoa excluída removidos`);
+    assert.equal(row.person_name_encrypted, null);
+    assert.deepEqual([row.status, row.subjects_json, row.activities_json, row.channels_json, row.source_url], ["identified", '["person"]', '["contact"]', '["all"]', "https://site.example/aviso"], `${mode}: alcance, fonte e data preservados`);
+    assert.equal(rows(m).length, before.rows, `${mode}: nenhuma restrição apagada`);
+    assert.equal(await text(await byName(outra, "Max Muster")), before.outra, `${mode}: homônimo de outra empresa intacto`);
+    if (mode === "pedido") {
+      assert.equal(await text(await byName(m, "Clara Colega")), before.clara, "outra pessoa da mesma empresa intacta");
+      // O bloqueio continua: a mesma pessoa cadastrada de novo nesta empresa, com outro e-mail, não recebe ficha.
+      assert.deepEqual(await blocked(m, "Max Muster", "max.novo@muster-pedido.example"), [409, "contact_objection"]);
+    } else {
+      assert.doesNotMatch(await text(rows(m).find((x) => x.person_name_hash === (DB.raw.prepare("SELECT person_name_hash h FROM contact_objections WHERE company_id=? AND person_name_hash<>?").get(m, hashMax).h))), /Clara|Colega/, "descarte: todas as pessoas da empresa");
+    }
+    // Reexecução da leitura (mesma frase) e resultado atrasado: a linha existente não recebe o nome de volta.
+    await record(m, MAX);
+    assert.doesNotMatch(await text(rows(m).find((x) => x.person_name_hash === hashMax)), /Max|Muster/, `${mode}: reexecução não restaura`);
+    assert.equal(rows(m).length, before.rows);
+  }
 });
