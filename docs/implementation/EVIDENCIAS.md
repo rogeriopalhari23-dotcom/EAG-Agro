@@ -4596,3 +4596,13 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Compatibilidade do A7 testada:** Worker `719b444` + ponte 0.2.1 → Worker novo → ponte 0.3.3 → reversão, num só D1.
 - **Suíte:** `npm run check` com 736 + 2 + 62, sem falhas.
 - Nenhuma publicação, produção, migração remota, instalação da ponte, Brave, gasto, contato, SMTP real ou ZIP novo.
+
+## 2026-10-28 — Correções da revisão do pacote 823262c (só local)
+
+- **Detalhe:** `revisao-2026-10-22/REVISAO-PACOTE-823262c.md`.
+- **D1:** exclusão alcança a sugestão da mesma empresa com o e-mail do contato cadastrado à mão (antes ficava nome, e-mail, página e evidência).
+- **D2:** fonte da oposição atingida reduzida à origem do site, com nota.
+- **C1:** reserva da ponte sem pré-envio de passos de depois de amanhã e sem regravar o mesmo motivo; reserva ociosa com 20 passos futuros: 351 → 11 instruções e 22 → 2 linhas alteradas (medido em D1 em memória).
+- **Contraprova:** as regressões falham no código de `823262c` pelo comportamento.
+- **Suíte:** `npm run check` com 739 + 2 + 62, sem falhas.
+- O pacote `823262c` antecede estas correções. Nenhum ZIP, publicação, produção, migração, ponte instalada, Brave, gasto, contato ou SMTP real.
