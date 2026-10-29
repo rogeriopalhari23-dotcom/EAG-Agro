@@ -83,7 +83,7 @@ check("P2-T10: um envio por execução; intervalo e passo futuro respeitados", a
   const t = transport();
   assert.equal((await tick(ctx.env, "eag-internal", { transport: t, now: at(10) })).sent, 1);
   assert.equal((await tick(ctx.env, "eag-internal", { transport: t, now: at(10, 5) })).reason, "interval");
-  assert.equal((await tick(ctx.env, "eag-internal", { transport: t, now: at(11) })).reason, "nothing_eligible");
+  assert.equal((await tick(ctx.env, "eag-internal", { transport: t, now: at(11) })).reason, "nothing_due"); // só o passo futuro: nada vencido (passo além de amanhã não entra na reserva)
   assert.equal(t.sent.length, 1);
 });
 

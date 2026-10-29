@@ -19,14 +19,15 @@ import { splitExtension, normalizePhone, isSuppressingKind, phoneSuppressionStat
 
 // D-EXC (opção a): telefones ligados ao contato (no contato, na pessoa de compras vinculada e nas ligações dele), com
 // a origem de cada um e se o número também está ligado a terceiros (outras ligações ou outros contatos da empresa).
-async function contactPhones(env, tenant, contactId) {
+async function contactPhones(env, tenant, contactId, linkedIds = []) {
+  const extra = linkedIds.length ? ` OR id IN (${linkedIds.map(() => "?").join(",")})` : "";
   const c = await s(env, "SELECT company_id,phone_encrypted FROM contacts WHERE tenant_id=? AND id=?", tenant, contactId).first();
   if (!c) return [];
   const [people, tasks, others, otherPeople] = await env.DB.batch([
-    s(env, "SELECT phone_encrypted FROM person_candidates WHERE tenant_id=? AND contact_id=? AND phone_encrypted IS NOT NULL", tenant, contactId),
+    s(env, `SELECT phone_encrypted FROM person_candidates WHERE tenant_id=? AND (contact_id=?${extra}) AND phone_encrypted IS NOT NULL`, tenant, contactId, ...linkedIds),
     s(env, "SELECT phone_enc FROM tasks WHERE tenant_id=? AND contact_id=? AND phone_enc IS NOT NULL", tenant, contactId),
     s(env, "SELECT phone_encrypted FROM contacts WHERE tenant_id=? AND company_id=? AND id<>? AND phone_encrypted IS NOT NULL", tenant, c.company_id, contactId),
-    s(env, "SELECT phone_encrypted FROM person_candidates WHERE tenant_id=? AND company_id=? AND (contact_id IS NULL OR contact_id<>?) AND phone_encrypted IS NOT NULL", tenant, c.company_id, contactId),
+    s(env, `SELECT phone_encrypted FROM person_candidates WHERE tenant_id=? AND company_id=? AND (contact_id IS NULL OR contact_id<>?) AND NOT (0${extra}) AND phone_encrypted IS NOT NULL`, tenant, c.company_id, contactId, ...linkedIds),
   ]);
   const found = new Map();
   const add = (raw, origin) => {
@@ -144,7 +145,6 @@ export async function erasuresConsistent(env, tenant) {
 
 // Evidências pessoais abrangidas por uma exclusão: as das pessoas ligadas ao contato (person_candidates.contact_id) e,
 // no descarte, as de todas as pessoas da empresa. Ligação só por identificador, nunca por nome ou domínio.
-const EVIDENCE_OF_CONTACT = "person_id IN (SELECT id FROM person_candidates WHERE tenant_id=? AND contact_id=?)";
 const EVIDENCE_OF_COMPANY = "(company_id=? OR person_id IN (SELECT id FROM person_candidates WHERE tenant_id=? AND company_id=?))";
 
 // mode "request": pedido do titular (supressão do e-mail, plano dos telefones, registro próprio de exclusão).
@@ -155,14 +155,34 @@ const EVIDENCE_OF_COMPANY = "(company_id=? OR person_id IN (SELECT id FROM perso
 // original que o contém (R23.5; C1 no descarte). Alcance, fonte, datas e demais linhas ficam. hashes=null: todas as
 // pessoas nomeadas da empresa (descarte). Linha já tratada (sem nome) não é regravada; a releitura da mesma frase só
 // atualiza datas e hashes (recordObjections), então não traz o nome de volta.
+// Revisão de 823262c (D1): sugestões da mesma empresa sem vínculo com o contato (cadastro manual em vez do aceite) cujo
+// e-mail é o do contato excluído, pelo hash do e-mail (o mesmo critério do aviso legal abaixo e da supressão). Nome
+// parecido não vincula ninguém. O e-mail decifrado só é comparado, nunca registrado.
+async function sameEmailCandidates(env, tenant, companyId, hash) {
+  if (!companyId || !hash) return [];
+  const rows = (await s(env, "SELECT id,email_encrypted FROM person_candidates WHERE tenant_id=? AND company_id=? AND contact_id IS NULL AND email_encrypted IS NOT NULL AND name_hash NOT LIKE 'purged:%'", tenant, companyId).all()).results;
+  const out = [];
+  for (const r of rows) {
+    try {
+      const e = await decryptPii(r.email_encrypted, env);
+      if (e && (await identifierHash(env, tenant, "email", e)) === hash) out.push(r.id);
+    } catch { /* e-mail fora do formato: não vincula */ }
+  }
+  return out;
+}
 async function objectionNameStatements(env, tenant, companyId, hashes, marker) {
   if (!companyId || (hashes && !hashes.length)) return [];
-  const rows = (await s(env, "SELECT id,person_name_hash,person_name_encrypted,summary_pt,interpretation FROM contact_objections WHERE tenant_id=? AND company_id=? AND person_name_encrypted IS NOT NULL", tenant, companyId).all()).results;
+  const rows = (await s(env, "SELECT id,person_name_hash,person_name_encrypted,summary_pt,interpretation,reason,source_url FROM contact_objections WHERE tenant_id=? AND company_id=? AND person_name_encrypted IS NOT NULL", tenant, companyId).all()).results;
+  // A página da cláusula pode ser a da própria pessoa (/equipe/<nome>): fica só a origem do site, sem caminho, parâmetros
+  // ou fragmento, e o motivo registra que a referência foi reduzida (não é o endereço exato da cláusula).
+  const originOf = (u) => { try { return new URL(u).origin; } catch { return ""; } };
   const st = [];
   for (const r of rows.filter((x) => !hashes || hashes.includes(x.person_name_hash))) {
     const name = await decryptPii(r.person_name_encrypted, env);
     const strip = (v) => (name ? String(v).split(` (${name})`).join("").split(name).join("[nome excluído]") : v);
-    st.push(s(env, "UPDATE contact_objections SET person_name_encrypted=NULL,quote_encrypted=?,summary_pt=?,interpretation=? WHERE id=?", marker, strip(r.summary_pt), strip(r.interpretation), r.id));
+    const reduced = originOf(r.source_url);
+    const reason = reduced === r.source_url ? strip(r.reason) : `${strip(r.reason)}; referência da fonte reduzida à origem do site pela exclusão de dados pessoais (não é o endereço exato da cláusula)`;
+    st.push(s(env, "UPDATE contact_objections SET person_name_encrypted=NULL,quote_encrypted=?,summary_pt=?,interpretation=?,reason=?,source_url=? WHERE id=?", marker, strip(r.summary_pt), strip(r.interpretation), reason, reduced, r.id));
   }
   return st;
 }
@@ -175,8 +195,11 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
   if (!c && !reapply) fail(404, "contact_not_found", "Contato não encontrado.");
   const hash = c?.email_hash ?? knownHash;
   if (!env.FILES) fail(503, "files_unavailable", "Armazenamento indisponível: a exclusão não pode ser registrada fora do banco (proteção contra restauração).");
+  const linked = await sameEmailCandidates(env, tenant, c?.company_id, hash);
+  const orLinked = linked.length ? ` OR id IN (${linked.map(() => "?").join(",")})` : "";
+  const evidenceOf = `person_id IN (SELECT id FROM person_candidates WHERE tenant_id=? AND (contact_id=?${orLinked}))`;
   // Telefones lidos antes da purga (depois dela não há mais número a classificar).
-  const phonePlan = request ? await phoneErasureStatements(env, actor, rid, contactId, await contactPhones(env, tenant, contactId), phoneClassification) : { st: [], counts: {} };
+  const phonePlan = request ? await phoneErasureStatements(env, actor, rid, contactId, await contactPhones(env, tenant, contactId, linked), phoneClassification) : { st: [], counts: {} };
 
   const [messages, own, shared, candidates, logs, resolved, company, evidence] = await env.DB.batch([
     s(env, "SELECT m.id,m.subject_enc FROM ficha_messages m JOIN ficha_versions v ON v.id=m.version_id JOIN fichas f ON f.id=v.ficha_id WHERE f.tenant_id=? AND m.contact_id=? AND m.purged_at IS NULL", tenant, contactId),
@@ -187,11 +210,11 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
          AND outbox_id IN (SELECT id FROM send_outbox WHERE tenant_id=? AND contact_id=?)`,
       tenant, hash, tenant, contactId,
     ),
-    s(env, "SELECT id,name_hash,email_encrypted,phone_encrypted FROM person_candidates WHERE tenant_id=? AND contact_id=?", tenant, contactId),
+    s(env, `SELECT id,name_hash,email_encrypted,phone_encrypted FROM person_candidates WHERE tenant_id=? AND (contact_id=?${orLinked})`, tenant, contactId, ...linked),
     s(env, "SELECT l.id,l.detail FROM send_log l JOIN send_outbox o ON o.id=l.outbox_id WHERE o.tenant_id=? AND o.contact_id=? AND l.detail LIKE '%@%'", tenant, contactId),
     s(env, "SELECT id,resolved_reason FROM send_outbox WHERE tenant_id=? AND contact_id=? AND resolved_reason LIKE '%@%'", tenant, contactId),
     s(env, "SELECT co.id,co.website FROM companies co JOIN contacts ct ON ct.company_id=co.id WHERE ct.tenant_id=? AND ct.id=?", tenant, contactId),
-    s(env, `SELECT COUNT(*) n FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_CONTACT}`, tenant, tenant, contactId),
+    s(env, `SELECT COUNT(*) n FROM person_evidence WHERE tenant_id=? AND ${evidenceOf}`, tenant, tenant, contactId, ...linked),
   ]);
   // Todas as mensagens dela alcançam as tarefas (inclusive ligadas à mão depois de uma purga); só as ainda com
   // conteúdo são purgadas de novo.
@@ -261,13 +284,14 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
       // Relevância é texto livre sobre a pessoa; o hash do nome é pseudônimo e serviria para reconhecê-la pelo nome
       // (R21.3 veda bloquear por nome). Saem os dois; o hash vira um valor sem relação com o nome (NOT NULL e único).
       // Linha já excluída não é regravada (pedido repetido não muda nada); linha restaurada de backup volta sem a marca.
-      "UPDATE person_candidates SET name_encrypted=?,name_hash='purged:'||id,relevance=?,title_encrypted=NULL,email_encrypted=NULL,email_source_url=NULL,phone_encrypted=NULL,phone_source_url=NULL,purchase_note=NULL,purchase_source_url=NULL,source_url='purged',status='dismissed',dismiss_reason='personal_data_deleted' WHERE tenant_id=? AND contact_id=? AND dismiss_reason IS NOT 'personal_data_deleted'",
-      marker, PURGED, tenant, contactId,
+      `UPDATE person_candidates SET name_encrypted=?,name_hash='purged:'||id,relevance=?,title_encrypted=NULL,email_encrypted=NULL,email_source_url=NULL,phone_encrypted=NULL,phone_source_url=NULL,purchase_note=NULL,purchase_source_url=NULL,source_url='purged',status='dismissed',dismiss_reason='personal_data_deleted' WHERE tenant_id=? AND (contact_id=?${orLinked}) AND dismiss_reason IS NOT 'personal_data_deleted'`,
+      marker, PURGED, tenant, contactId, ...linked,
     ),
     // Evidência por dimensão (0053) das pessoas ligadas a este contato: URL da página da pessoa, cargo, função, commodity,
     // estado do contato e o hash do nome no tenant (comparação de homônimos). Sai inteira, no mesmo lote: o vínculo é o
-    // contact_id do candidato, nunca nome parecido ou domínio. A supressão do e-mail (abaixo) é outro identificador e fica.
-    s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${EVIDENCE_OF_CONTACT}`, tenant, tenant, contactId),
+    // contact_id do candidato (ou o mesmo e-mail, quando o contato foi cadastrado à mão), nunca nome parecido ou domínio. A
+    // supressão do e-mail (abaixo) é outro identificador e fica.
+    s(env, `DELETE FROM person_evidence WHERE tenant_id=? AND ${evidenceOf}`, tenant, tenant, contactId, ...linked),
     // Leituras de pessoas e do aviso legal pedidas ao executor (src/site-reader.js) para a empresa: saem, para que um
     // resultado antigo não recrie a pessoa excluída ao chegar.
     ...(company.results[0] ? cancelSiteReadsStatements(env, tenant, { companyId: company.results[0].id, origin: siteOrigin(company.results[0].website), kinds: ["people_site", "impressum"] }) : []),
@@ -301,6 +325,7 @@ async function purgeContact(env, actor, rid, contactId, legalBasis, { emailHash:
     sendLogRedacted: logs.results.length + resolved.results.length,
     impressumCacheTrimmed: !!impressum,
     objectionNamesRemoved: objectionSt.length,
+    candidatesLinkedByEmail: linked.length,
     personEvidenceDeleted: evidence.results[0]?.n ?? 0,
     suppressed: !!hash && request,
   };

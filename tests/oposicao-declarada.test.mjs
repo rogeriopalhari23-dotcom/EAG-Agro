@@ -229,7 +229,8 @@ test("Exclusão: oposição de pessoa nomeada mantém o bloqueio pelo hash, sem 
     assert.ok(row, `${mode}: restrição mantida, com o hash do nome nesta empresa`);
     assert.doesNotMatch(await text(row), /Max|Muster/, `${mode}: nome e trecho da pessoa excluída removidos`);
     assert.equal(row.person_name_encrypted, null);
-    assert.deepEqual([row.status, row.subjects_json, row.activities_json, row.channels_json, row.source_url], ["identified", '["person"]', '["contact"]', '["all"]', "https://site.example/aviso"], `${mode}: alcance, fonte e data preservados`);
+    assert.deepEqual([row.status, row.subjects_json, row.activities_json, row.channels_json, row.source_url], ["identified", '["person"]', '["contact"]', '["all"]', "https://site.example"], `${mode}: alcance e data preservados; fonte reduzida à origem do site (D2)`);
+    assert.match(row.reason, /referência da fonte reduzida à origem do site/);
     assert.equal(rows(m).length, before.rows, `${mode}: nenhuma restrição apagada`);
     assert.equal(await text(await byName(outra, "Max Muster")), before.outra, `${mode}: homônimo de outra empresa intacto`);
     if (mode === "pedido") {

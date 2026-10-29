@@ -172,6 +172,9 @@ export async function readerHealthy(env, tenant, at) {
   return !!r?.last_read_ok_at && Date.parse(r.last_read_ok_at) >= Date.parse(at) - READER_MAX_AGE_MS;
 }
 
+// Motivo de espera do passo: gravado só quando muda (a reserva da ponte roda a cada minuto; o mesmo motivo não é regravado).
+const waitReason = (env, row, reason, at) => (row.block_reason === reason ? null : s(env, "UPDATE send_outbox SET block_reason=?,updated_at=? WHERE id=?", reason, at, row.id).run());
+
 // Escolhe e reserva (lease) o próximo passo elegível, com todas as verificações pré-envio. Não envia.
 // Devolve { reason } ou { row, token, email, msg, headers, messageId, ctx } para o transporte e para settle().
 async function prepareNext(env, tenant, at, owner, state, leaseMs = LEASE_MS) {
@@ -197,8 +200,11 @@ async function prepareNext(env, tenant, at, owner, state, leaseMs = LEASE_MS) {
       env,
       `SELECT o.*,f.campaign_id,c.market FROM send_outbox o JOIN fichas f ON f.id=o.ficha_id JOIN campaigns c ON c.id=f.campaign_id
        WHERE o.tenant_id=? AND o.channel='email' AND o.status IN ('pending','temp_failed') AND (o.next_attempt_at IS NULL OR o.next_attempt_at<=?)
+         AND o.planned_date<=?
        ORDER BY o.planned_date,o.step_no,o.created_at LIMIT 100`,
-      tenant, at,
+      // Revisão de 823262c (C1): passo com data planejada depois de amanhã (UTC) não está devido em nenhum fuso (até UTC+14)
+      // e não passa pelo pré-envio a cada reserva; a conferência completa continua no dia dele, antes de qualquer envio.
+      tenant, at, addDays(at.slice(0, 10), 1),
     ).all()
   ).results;
   for (const row of candidates) {
@@ -211,17 +217,17 @@ async function prepareNext(env, tenant, at, owner, state, leaseMs = LEASE_MS) {
       continue;
     }
     if (check.skip) {
-      await s(env, "UPDATE send_outbox SET block_reason=?,updated_at=? WHERE id=?", check.skip, at, row.id).run();
+      await waitReason(env, row, check.skip, at);
       continue;
     }
     // Janela do mercado da campanha, no fuso do destinatário (R19.2 item 7); teto do dia segue único (soma dos mercados).
     const window = p[`send_window:${row.market}`];
     if (!window) {
-      await s(env, "UPDATE send_outbox SET block_reason='window_missing',updated_at=? WHERE id=?", at, row.id).run();
+      await waitReason(env, row, "window_missing", at);
       continue;
     }
     if (!inWindow(at, check.tz, window)) {
-      await s(env, "UPDATE send_outbox SET block_reason='outside_window',updated_at=? WHERE id=?", at, row.id).run();
+      await waitReason(env, row, "outside_window", at);
       continue;
     }
     const variant = greetingVariant(row, at, check.tz);

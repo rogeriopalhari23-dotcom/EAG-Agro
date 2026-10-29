@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { setup } from "./helpers/db.mjs";
 import { memoryR2 } from "./helpers/trade.mjs";
 import { researchCompany } from "../src/people.js";
-import { identifierHash } from "../src/crypto.js";
+import { identifierHash, decryptPii } from "../src/crypto.js";
+import { objectionsFor, restrictionReasons, contactSubject } from "../src/objections.js";
 
 const admin = { tenant_id: "eag-internal", id: "system-admin", role: "admin" };
 const req = () => new Request("https://x/api", { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
@@ -172,4 +173,96 @@ test("A1: falha no lote da exclusão não é apresentada como concluída; nada f
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_evidence WHERE person_id=?").get(ids.bruno).n, 0);
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM erasure_ledger WHERE contact_id=?").get(contactId).n, 1);
   fkOk();
+});
+
+// Revisão do pacote 823262c (D1 e D2): pessoa achada na pesquisa e cadastrada à mão (sem o vínculo do aceite), com a
+// oposição declarada na própria página e o nome no aviso legal. A exclusão alcança a sugestão pelo mesmo e-mail (nunca
+// pelo nome), reduz a fonte da oposição à origem do site e mantém o bloqueio e a supressão.
+test("D1/D2: exclusão de contato cadastrado à mão alcança a sugestão de mesmo e-mail; fonte da oposição reduzida; bloqueio mantido", async (t) => {
+  const ctx = setup();
+  t.after(ctx.close);
+  const { api, DB, env } = ctx;
+  env.FILES = memoryR2();
+  const OBJ = "<p>Herr Max Muster wünscht keine Werbung und keine Kontaktaufnahme zu Werbezwecken.</p>";
+  const sites = {
+    "vier.example/": page(`<a href="/team/max-muster">Team</a> <a href="/team/lena-probe">Team</a> <a href="/impressum">Impressum</a>`),
+    "vier.example/team/max-muster": page(person("Max Muster", "max.muster@vier.example") + OBJ),
+    "vier.example/team/lena-probe": page(person("Lena Probe", "lena.probe@vier.example")),
+    "vier.example/impressum": page("<h1>Impressum</h1><p>Rösterei Vier GmbH (fiktiv)</p><p>Geschäftsführer: Max Muster</p>"),
+    "fuenf.example/": page(`<a href="/team/max-muster">Team</a>`),
+    "fuenf.example/team/max-muster": page(person("Max Muster", "max@fuenf.example")),
+  };
+  let offline = false;
+  const fetchSite = async (url) => {
+    const u = new URL(url);
+    const b = offline ? undefined : sites[`${u.hostname}${u.pathname}`];
+    return b === undefined ? new Response("x", { status: 404, headers: { "content-type": "text/plain" } }) : new Response(b, { status: 200, headers: { "content-type": "text/html" } });
+  };
+  const mk = async (legalName, website) => {
+    const id = (await api("/api/companies", "POST", { legalName, countryCode: "DE", sourceLabel: "Teste (fictício)" })).data.id;
+    DB.raw.prepare("UPDATE companies SET website=? WHERE id=?").run(website, id);
+    DB.raw.prepare("INSERT INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'','product-05','possible_final_consumer','teste (fictício)','pending_size',0,'system-admin')").run(crypto.randomUUID(), "eag-internal", id);
+    return id;
+  };
+  const research = (id) => researchCompany(req(), env, admin, "rid", id, { fetch: fetchSite, siteFetch: fetchSite, now: "2026-10-27T10:00:00.000Z" });
+  const a = await mk("Rösterei Vier GmbH (fictícia)", "https://vier.example/");
+  const b = await mk("Rösterei Fünf GmbH (fictícia)", "https://fuenf.example/");
+  await research(a);
+  await research(b);
+  const cand = (co, slug) => DB.raw.prepare("SELECT * FROM person_candidates WHERE company_id=? AND source_url LIKE ?").get(co, `%/team/${slug}`);
+  const ids = { max: cand(a, "max-muster").id, lena: cand(a, "lena-probe").id, maxB: cand(b, "max-muster").id };
+  const evidence = (pid) => DB.raw.prepare("SELECT COUNT(*) n FROM person_evidence WHERE person_id=?").get(pid).n;
+  for (const k of Object.keys(ids)) assert.ok(evidence(ids[k]) > 0, k);
+  const objection = () => DB.raw.prepare("SELECT * FROM contact_objections WHERE company_id=? AND person_name_hash IS NOT NULL").get(a);
+  assert.equal(objection().source_url, "https://vier.example/team/max-muster", "oposição lida na página da pessoa");
+  const impressumNames = async () => JSON.parse(await decryptPii(DB.raw.prepare("SELECT result_json FROM research_cache WHERE source='impressum' AND external_id='https://vier.example'").get().result_json, env)).people.map((p) => p.name);
+  assert.deepEqual(await impressumNames(), ["Max Muster"]);
+
+  // Cadastro manual da mesma pessoa (mesmo e-mail), sem aceitar a sugestão: não há contact_id na sugestão.
+  const manual = (await api(`/api/companies/${a}/contacts`, "POST", { fullName: "Max Muster", email: "max.muster@vier.example", prospectRole: "decision_maker", sourceLabel: "site (fictício)", timezone: "Europe/Berlin" })).data.id;
+  assert.equal(DB.raw.prepare("SELECT contact_id FROM person_candidates WHERE id=?").get(ids.max).contact_id, null);
+  const del = await api(`/api/contacts/${manual}/delete-personal-data`, "POST", { legalBasis: "Pedido do titular (teste fictício)" });
+  assert.equal(del.status, 200, JSON.stringify(del.data));
+
+  // D1: a sugestão de mesmo e-mail e a evidência dela saem; a outra pessoa e o homônimo de outra empresa ficam.
+  const m = DB.raw.prepare("SELECT * FROM person_candidates WHERE id=?").get(ids.max);
+  assert.deepEqual([m.name_hash.startsWith("purged:"), m.email_encrypted, m.source_url, m.dismiss_reason], [true, null, "purged", "personal_data_deleted"]);
+  assert.equal(evidence(ids.max), 0, "evidência da pessoa excluída");
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_evidence WHERE company_id=? AND source_url LIKE '%/team/max-muster'").get(a).n, 0, "URL identificadora");
+  assert.ok(!cand(a, "lena-probe").name_hash.startsWith("purged:") && evidence(ids.lena) > 0, "outra pessoa da mesma empresa intacta");
+  assert.ok(!cand(b, "max-muster").name_hash.startsWith("purged:") && evidence(ids.maxB) > 0, "homônimo de outra empresa intacto");
+  assert.deepEqual(await impressumNames(), [], "nome retirado do aviso legal em cache");
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM suppression_entries WHERE identifier_hash=?").get(await identifierHash(env, "eag-internal", "email", "max.muster@vier.example")).n, 1, "supressão mantida");
+  const audit = DB.raw.prepare("SELECT new_value_json FROM audit_log WHERE action='contact.personal_data_deleted' AND entity_id=?").get(manual).new_value_json;
+  assert.doesNotMatch(audit, /@|Muster/, "auditoria sem e-mail nem nome");
+  assert.equal(JSON.parse(audit).candidatesLinkedByEmail, 1);
+
+  // D2: fonte da oposição reduzida à origem, com o motivo; nome fora; a oposição continua bloqueando a mesma pessoa.
+  const o = objection();
+  assert.equal(o.source_url, "https://vier.example");
+  assert.match(o.reason, /referência da fonte reduzida à origem do site pela exclusão/);
+  assert.equal(o.person_name_encrypted, null);
+  assert.doesNotMatch([o.summary_pt, o.interpretation, o.reason, o.source_url, await decryptPii(o.quote_encrypted, env)].join(" "), /max|muster/i);
+  const again = (await api(`/api/companies/${a}/contacts`, "POST", { fullName: "Max Muster", email: "max.novo@vier.example", prospectRole: "decision_maker", sourceLabel: "teste (fictício)" })).data.id;
+  const subject = await contactSubject(env, "eag-internal", a, DB.raw.prepare("SELECT * FROM contacts WHERE id=?").get(again));
+  assert.ok(restrictionReasons(await objectionsFor(env, "eag-internal", a), subject).includes("objection_person"), "bloqueio mantido");
+
+  // Resultado anterior à exclusão: nova pesquisa com o aviso legal em cache (sites fora do ar) não recria a pessoa; a
+  // releitura da mesma frase não devolve a página pessoal à oposição. Pedido repetido não muda nada.
+  offline = true;
+  await research(a);
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM person_candidates WHERE company_id=? AND name_hash NOT LIKE 'purged:%' AND id<>?").get(a, ids.lena).n, 0, "pessoa excluída não volta pelo cache");
+  offline = false;
+  await research(a);
+  assert.equal(objection().source_url, "https://vier.example", "releitura não restaura a URL pessoal");
+  assert.equal((await api(`/api/contacts/${manual}/delete-personal-data`, "POST", { legalBasis: "Pedido repetido (teste fictício)" })).status, 200);
+
+  // Sugestão vinculada (aceite): continua alcançada pelo contact_id.
+  const acc = await api(`/api/companies/${a}/people/${ids.lena}/accept`, "POST", { productId: "product-05", prospectRole: "decision_maker" });
+  assert.equal(acc.status, 201, JSON.stringify(acc.data));
+  const lenaContact = DB.raw.prepare("SELECT contact_id FROM person_candidates WHERE id=?").get(ids.lena).contact_id;
+  assert.equal((await api(`/api/contacts/${lenaContact}/delete-personal-data`, "POST", { legalBasis: "Pedido do titular (teste fictício)" })).status, 200);
+  assert.ok(DB.raw.prepare("SELECT name_hash FROM person_candidates WHERE id=?").get(ids.lena).name_hash.startsWith("purged:"));
+  assert.equal(evidence(ids.lena), 0);
+  assert.ok(!cand(b, "max-muster").name_hash.startsWith("purged:"), "homônimo continua intacto");
 });
