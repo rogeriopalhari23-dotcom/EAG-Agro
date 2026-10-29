@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { setup } from "./helpers/db.mjs";
 import { memoryR2 } from "./helpers/trade.mjs";
 import { researchCompany } from "../src/people.js";
-import { identifierHash, decryptPii } from "../src/crypto.js";
+import { identifierHash, decryptPii, encryptPii } from "../src/crypto.js";
 import { objectionsFor, restrictionReasons, contactSubject } from "../src/objections.js";
 
 const admin = { tenant_id: "eag-internal", id: "system-admin", role: "admin" };
@@ -265,4 +265,74 @@ test("D1/D2: exclusão de contato cadastrado à mão alcança a sugestão de mes
   assert.ok(DB.raw.prepare("SELECT name_hash FROM person_candidates WHERE id=?").get(ids.lena).name_hash.startsWith("purged:"));
   assert.equal(evidence(ids.lena), 0);
   assert.ok(!cand(b, "max-muster").name_hash.startsWith("purged:"), "homônimo continua intacto");
+});
+
+// Revisão de 8405abb: o vínculo só por e-mail exige escopo pessoal. O e-mail do aviso legal é compartilhado pelas pessoas
+// listadas nele (escopo genérico) e e-mail de outro domínio fica sem escopo: nenhum deles identifica a pessoa. O vínculo
+// explícito (contact_id) continua alcançando só a pessoa vinculada.
+test("Exclusão: e-mail genérico ou sem escopo não associa sugestões; vínculo explícito alcança só a pessoa vinculada", async (t) => {
+  const ctx = setup();
+  t.after(ctx.close);
+  const { api, DB, env } = ctx;
+  env.FILES = memoryR2();
+  const sites = {
+    "sechs.example/": page(`<a href="/impressum">Impressum</a> <a href="/team/carla-gamma">Team</a>`),
+    "sechs.example/impressum": page("<h1>Impressum</h1><p>Rösterei Sechs GmbH (fiktiv)</p><p>Geschäftsführer: Anna Alpha, Bernd Beta</p><p>E-Mail: info@sechs.example</p><p>Herr Bernd Beta wünscht keine Werbung und keine Kontaktaufnahme zu Werbezwecken.</p>"),
+    "sechs.example/team/carla-gamma": page(person("Carla Gamma", "carla@outro-dominio.example")),
+  };
+  const fetchSite = async (url) => {
+    const u = new URL(url);
+    const b = sites[`${u.hostname}${u.pathname}`];
+    return b === undefined ? new Response("x", { status: 404, headers: { "content-type": "text/plain" } }) : new Response(b, { status: 200, headers: { "content-type": "text/html" } });
+  };
+  const co = (await api("/api/companies", "POST", { legalName: "Rösterei Sechs GmbH (fictícia)", countryCode: "DE", sourceLabel: "Teste (fictício)" })).data.id;
+  DB.raw.prepare("UPDATE companies SET website='https://sechs.example/' WHERE id=?").run(co);
+  DB.raw.prepare("INSERT INTO buyer_profiles(id,tenant_id,company_id,unit_key,product_id,profile_class,basis,icp_status,is_giant,updated_by) VALUES (?,?,?,'','product-05','possible_final_consumer','teste (fictício)','pending_size',0,'system-admin')").run(crypto.randomUUID(), "eag-internal", co);
+  await researchCompany(req(), env, admin, "rid", co, { fetch: fetchSite, siteFetch: fetchSite, now: "2026-10-27T10:00:00.000Z" });
+  const rows = async () => Object.fromEntries(await Promise.all(DB.raw.prepare("SELECT * FROM person_candidates WHERE company_id=?").all(co).map(async (r) => [r.id, { ...r, name: r.name_hash.startsWith("purged:") ? null : await decryptPii(r.name_encrypted, env) }])));
+  const byName = async (n) => Object.values(await rows()).find((r) => r.name === n);
+  const anna = await byName("Anna Alpha"), bernd = await byName("Bernd Beta"), carla = await byName("Carla Gamma");
+  assert.deepEqual([anna.email_scope, bernd.email_scope, carla.email_scope], ["generic", "generic", null], "e-mail do aviso legal compartilhado; outro domínio sem escopo");
+  const evidence = (pid) => DB.raw.prepare("SELECT COUNT(*) n FROM person_evidence WHERE person_id=?").get(pid).n;
+  const ev = { anna: evidence(anna.id), bernd: evidence(bernd.id), carla: evidence(carla.id) };
+  assert.ok(ev.anna > 0 && ev.bernd > 0 && ev.carla > 0);
+  const cacheNames = async () => JSON.parse(await decryptPii(DB.raw.prepare("SELECT result_json FROM research_cache WHERE source='impressum' AND external_id='https://sechs.example'").get().result_json, env)).people.map((p) => p.name).sort();
+  const berndObjection = () => DB.raw.prepare("SELECT * FROM contact_objections WHERE company_id=? AND person_name_hash IS NOT NULL").get(co);
+  assert.ok(berndObjection().person_name_encrypted, "oposição do Bernd com o nome");
+  const erase = async (id) => assert.equal((await api(`/api/contacts/${id}/delete-personal-data`, "POST", { legalBasis: "Pedido do titular (teste fictício)" })).status, 200);
+  const linkedCount = (id) => JSON.parse(DB.raw.prepare("SELECT new_value_json FROM audit_log WHERE action='contact.personal_data_deleted' AND entity_id=?").get(id).new_value_json).candidatesLinkedByEmail;
+
+  // 1. Contato manual da Anna com o e-mail genérico compartilhado: nenhuma sugestão associada nem apagada pelo endereço.
+  const manualAnna = (await api(`/api/companies/${co}/contacts`, "POST", { fullName: "Anna Alpha", email: "info@sechs.example", prospectRole: "decision_maker", sourceLabel: "aviso legal (fictício)" })).data.id;
+  await erase(manualAnna);
+  assert.equal(linkedCount(manualAnna), 0);
+  for (const [k, r] of Object.entries({ anna, bernd })) {
+    const now = (await rows())[r.id];
+    assert.ok(now.name && !now.name_hash.startsWith("purged:") && now.email_encrypted, `${k}: sugestão preservada`);
+    assert.equal(evidence(r.id), ev[k], `${k}: evidência preservada`);
+  }
+  assert.deepEqual(await cacheNames(), ["Anna Alpha", "Bernd Beta"], "nomes do aviso legal em cache preservados");
+  assert.ok(berndObjection().person_name_encrypted && berndObjection().source_url.endsWith("/impressum"), "oposição do Bernd intacta");
+  assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM suppression_entries WHERE identifier_hash=?").get(await identifierHash(env, "eag-internal", "email", "info@sechs.example")).n, 1, "supressão do endereço do pedido mantida");
+
+  // 2. Escopo ausente (e-mail de outro domínio): contato manual da Carla com o mesmo endereço não associa a sugestão.
+  const manualCarla = (await api(`/api/companies/${co}/contacts`, "POST", { fullName: "Carla Gamma", email: "carla@outro-dominio.example", prospectRole: "decision_maker", sourceLabel: "site (fictício)" })).data.id;
+  await erase(manualCarla);
+  assert.equal(linkedCount(manualCarla), 0);
+  assert.ok((await rows())[carla.id].name && evidence(carla.id) === ev.carla, "Carla preservada: o endereço não comprova a pessoa");
+
+  // 3. Vínculo explícito do Bernd (aceite), com o canal genérico gravado no contato: sai só o Bernd; a Anna fica.
+  assert.equal((await api(`/api/companies/${co}/people/${bernd.id}/accept`, "POST", { productId: "product-05", prospectRole: "decision_maker" })).status, 201);
+  const berndContact = DB.raw.prepare("SELECT contact_id FROM person_candidates WHERE id=?").get(bernd.id).contact_id;
+  DB.raw.prepare("UPDATE contacts SET email_encrypted=?,email_hash=? WHERE id=?").run(await encryptPii("info@sechs.example", env), await identifierHash(env, "eag-internal", "email", "info@sechs.example"), berndContact);
+  await erase(berndContact);
+  assert.equal(linkedCount(berndContact), 0, "nada associado só pelo endereço");
+  assert.ok((await rows())[bernd.id].name_hash.startsWith("purged:") && evidence(bernd.id) === 0, "Bernd (vinculado) excluído com a evidência");
+  assert.ok((await rows())[anna.id].name && evidence(anna.id) === ev.anna, "Anna preservada");
+  assert.deepEqual(await cacheNames(), ["Anna Alpha"], "só o nome do Bernd sai do cache");
+  const o = berndObjection();
+  assert.equal(o.person_name_encrypted, null);
+  assert.equal(o.source_url, "https://sechs.example", "fonte da oposição do Bernd reduzida");
+  const again = (await api(`/api/companies/${co}/contacts`, "POST", { fullName: "Bernd Beta", email: "bernd.neu@sechs.example", prospectRole: "decision_maker", sourceLabel: "teste (fictício)" })).data.id;
+  assert.ok(restrictionReasons(await objectionsFor(env, "eag-internal", co), await contactSubject(env, "eag-internal", co, DB.raw.prepare("SELECT * FROM contacts WHERE id=?").get(again))).includes("objection_person"), "oposição do Bernd continua bloqueando");
 });

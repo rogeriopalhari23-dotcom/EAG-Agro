@@ -43,7 +43,7 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 - envio pela ponte com os estados A2, A5 e A6 corrigidos e trava de instância sem corrida; ponte 0.3.3, que não foi instalada;
 - identidade do destinatário (A7): parte local exata e domínio sem maiúsculas no Worker, na ponte e no diário. Versões geradas antes da correção ficam bloqueadas (`recipient_unverified`) até nova versão e aprovação (`revisao-2026-10-22/A7-CAIXA-DESTINATARIO-20261028.md`).
 
-**Verificação:** suíte completa `npm run check` com 739 + 2 + 62, sem falhas (28/10, depois de D1, D2 e C1).
+**Verificação:** suíte completa `npm run check` com 740 + 2 + 62, sem falhas (29/10, depois da restrição do vínculo por e-mail).
 
 ## Ainda não verificado no Worker
 
@@ -79,7 +79,7 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
   - corrida na trava da ponte;
   - registros fora do formato: comportamento correto, com teste da aprovação acrescentado.
 - Revisão do pacote `823262c` (28/10, `revisao-2026-10-22/REVISAO-PACOTE-823262c.md`):
-  - D1: a exclusão alcança a sugestão da mesma empresa com o e-mail do contato cadastrado à mão;
+  - D1: a exclusão alcança a sugestão da mesma empresa com o e-mail do contato cadastrado à mão, só quando o e-mail da sugestão tem escopo pessoal (revisão de `8405abb`: o e-mail genérico do aviso legal, compartilhado, apagava outra pessoa); o vínculo explícito (`contact_id`) continua alcançando só a pessoa vinculada;
   - D2: a fonte da oposição atingida pela exclusão fica só com a origem do site;
   - C1: a reserva da ponte não passa pelo pré-envio os passos de depois de amanhã e não regrava o mesmo motivo (351 → 11 instruções e 22 → 2 linhas por reserva ociosa, com 20 passos futuros).
 - Política única de transporte.
@@ -93,6 +93,7 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 **Abertos:**
 - **Leitura de sites:** conciliação recebida depois do encerramento de 7 dias exige nova execução.
 - **Lote internacional de pessoas:** ainda não acompanha uma leitura pendente pedida por outro fluxo.
+- **Exclusão sem vínculo verificável:** contato cadastrado à mão cuja sugestão só tem e-mail genérico, de outro domínio ou nenhum: a sugestão não é identificada pelo endereço nem pelo nome e continua até exclusão por vínculo explícito ou revisão.
 - **Regra de pertencimento de e-mail** de domínio-pai ou subdomínio.
 - **Registros reais fora do formato:** quantos existem na produção depende de consulta autorizada.
 - **Externos:**
@@ -104,4 +105,4 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
 
-O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `823262c` antecede D1, D2 e C1: nenhum ZIP novo foi gerado.
+O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `8405abb` antecede a restrição do vínculo por e-mail: nenhum ZIP novo foi gerado.

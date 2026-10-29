@@ -156,11 +156,13 @@ const EVIDENCE_OF_COMPANY = "(company_id=? OR person_id IN (SELECT id FROM perso
 // pessoas nomeadas da empresa (descarte). Linha já tratada (sem nome) não é regravada; a releitura da mesma frase só
 // atualiza datas e hashes (recordObjections), então não traz o nome de volta.
 // Revisão de 823262c (D1): sugestões da mesma empresa sem vínculo com o contato (cadastro manual em vez do aceite) cujo
-// e-mail é o do contato excluído, pelo hash do e-mail (o mesmo critério do aviso legal abaixo e da supressão). Nome
-// parecido não vincula ninguém. O e-mail decifrado só é comparado, nunca registrado.
+// e-mail é o do contato excluído, pelo hash do e-mail (o mesmo critério do aviso legal abaixo e da supressão). Só vale
+// e-mail de escopo pessoal (o mesmo que o aceite trata como da pessoa): genérico, de cadastro ou sem escopo é compartilhado
+// ou ambíguo e não comprova identidade (revisão de 8405abb). Nome, cargo ou domínio não vinculam ninguém. O vínculo
+// explícito (contact_id) não passa por aqui. O e-mail decifrado só é comparado, nunca registrado.
 async function sameEmailCandidates(env, tenant, companyId, hash) {
   if (!companyId || !hash) return [];
-  const rows = (await s(env, "SELECT id,email_encrypted FROM person_candidates WHERE tenant_id=? AND company_id=? AND contact_id IS NULL AND email_encrypted IS NOT NULL AND name_hash NOT LIKE 'purged:%'", tenant, companyId).all()).results;
+  const rows = (await s(env, "SELECT id,email_encrypted FROM person_candidates WHERE tenant_id=? AND company_id=? AND contact_id IS NULL AND email_scope='personal' AND email_encrypted IS NOT NULL AND name_hash NOT LIKE 'purged:%'", tenant, companyId).all()).results;
   const out = [];
   for (const r of rows) {
     try {
