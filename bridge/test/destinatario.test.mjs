@@ -9,11 +9,11 @@ import { join } from "node:path";
 import worker from "../../src/worker.js";
 import { setup } from "../../tests/helpers/db.mjs";
 import { encryptPii, decryptPii, identifierHash } from "../../src/crypto.js";
-import { mailboxProblem as workerProblem } from "../../src/email-address.js";
+import { mailboxProblem as workerProblem, recipientIdentity as workerIdentity } from "../../src/email-address.js";
 import { compassClient } from "../src/compass.js";
 import { openJournal } from "../src/journal.js";
 import { buildRaw } from "../src/mail.js";
-import { mailboxProblem, sameMailbox } from "../src/address.js";
+import { mailboxProblem, sameMailbox, recipientIdentity } from "../src/address.js";
 import { runCycle, sendOne, sendCopyOne, recipientProblem } from "../src/cycle.js";
 
 const KEY = Buffer.alloc(32, 9).toString("base64");
@@ -308,6 +308,7 @@ test("Destinatário: regra do Worker e da ponte decidem igual; todo endereço ac
   for (const a of rejected) assert.notEqual(mailboxProblem(a), null, `recusado: ${JSON.stringify(a)}`);
   for (const a of accepted) {
     assert.equal(mailboxProblem(a), null, `aceito: ${a}`);
+    assert.equal(recipientIdentity(a), workerIdentity(a), `mesma identidade no Worker e na ponte: ${a}`);
     const m = msg({ to: a });
     const { raw, envelope } = await buildRaw(m);
     assert.equal(recipientProblem(a, m.from.address, raw, envelope), null, a);
@@ -317,4 +318,125 @@ test("Destinatário: regra do Worker e da ponte decidem igual; todo endereço ac
   assert.equal(sameMailbox("a+b@x.example", "a@x.example"), false, "sem equivalência por remoção de sufixo");
   assert.equal(sameMailbox("A@x.example", "a@x.example"), false, "parte local com maiúsculas é outra");
   assert.equal(sameMailbox("a@X.Example", "a@x.example"), true, "domínio sem distinção de maiúsculas");
+});
+
+// A7 (2026-10-28): identidade do destinatário = parte local exata + domínio sem distinção de maiúsculas, a mesma em
+// Worker (vínculo com a versão aprovada), ponte (envelope e cabeçalho) e diário (etiqueta entre reservas).
+const caseOf = (addr, f) => { const i = addr.lastIndexOf("@"); return f(addr.slice(0, i), addr.slice(i + 1)); };
+const LOCAL_CASE = caseOf(INTERNAL, (l, d) => `${l.toLowerCase()}@${d}`); // teste.interno+ponte@eag-teste.example
+const DOMAIN_CASE = caseOf(INTERNAL, (l, d) => `${l}@${d.toUpperCase()}`); // Teste.Interno+ponte@EAG-TESTE.EXAMPLE
+
+test("A7: só a caixa da parte local trocada depois da aprovação é outro destinatário; bloqueado antes do transporte", async (t) => {
+  for (const together of [false, true]) {
+    const ctx = setup();
+    t.after(ctx.close);
+    const r0 = await ready(ctx);
+    assert.equal((await r0.approve()).status, 200);
+    ctx.env.INTERNAL_TEST_RECIPIENTS = `${INTERNAL},${LOCAL_CASE}`;
+    await tamper(ctx, r0.dm, LOCAL_CASE, { together });
+    const d = bridgeDeps(ctx);
+    await runCycle(d);
+    assert.equal(d.smtp.raws.length, 0, "transporte não chamado");
+    const s = step1(ctx.DB);
+    assert.equal(s.status, "blocked");
+    assert.equal(s.block_reason, "recipient_not_approved");
+    const stored = ctx.DB.raw.prepare("SELECT email_encrypted FROM contacts WHERE id=?").get(r0.dm).email_encrypted;
+    assert.equal(await decryptPii(stored, ctx.env), LOCAL_CASE, "nada reescrito");
+  }
+  // Na aprovação, a mesma regra: versão gerada com outra caixa na parte local pede nova versão.
+  const ctx = setup();
+  t.after(ctx.close);
+  const r0 = await ready(ctx);
+  await tamper(ctx, r0.dm, LOCAL_CASE, { together: true });
+  const a = await r0.approve();
+  assert.equal(a.status, 409);
+  assert.equal(a.data.error.code, "recipient_changed");
+});
+
+test("A7: só a caixa do domínio trocada é o mesmo destinatário; sai uma vez com a parte local intacta", async (t) => {
+  const ctx = setup();
+  t.after(ctx.close);
+  const r0 = await ready(ctx);
+  assert.equal((await r0.approve()).status, 200);
+  await tamper(ctx, r0.dm, DOMAIN_CASE, { together: true });
+  const d = bridgeDeps(ctx);
+  const r = await runCycle(d);
+  assert.equal(r.sent, true, JSON.stringify(r));
+  assert.equal(d.smtp.raws.length, 1);
+  assert.equal(d.smtp.raws[0].envelope.to[0], INTERNAL.replace(/@.*/, "@eag-teste.example"), "parte local exata; domínio como o montador grava");
+});
+
+test("A7: versão aprovada antes da correção (retrato sem a identidade exata) fica bloqueada com o motivo; transporte não chamado", async (t) => {
+  // Simula a versão como o gerador anterior a gravava (sem recipientHash). A trava de imutabilidade é suspensa só aqui.
+  const legacy = async (ctx) => {
+    const trig = ctx.DB.raw.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='ficha_versions_immutable'").get();
+    assert.ok(trig, "trava de imutabilidade da versão existe");
+    ctx.DB.raw.exec("DROP TRIGGER ficha_versions_immutable");
+    for (const v of ctx.DB.raw.prepare("SELECT id,snapshot_enc FROM ficha_versions").all()) {
+      const snap = JSON.parse(await decryptPii(v.snapshot_enc, ctx.env));
+      snap.recipients = snap.recipients.map(({ recipientHash, ...r }) => r);
+      const json = JSON.stringify(snap);
+      ctx.DB.raw.prepare("UPDATE ficha_versions SET snapshot_enc=?,snapshot_sha256=? WHERE id=?").run(await encryptPii(json, ctx.env), createHash("sha256").update(json).digest("hex"), v.id);
+    }
+    ctx.DB.raw.exec(trig.sql);
+  };
+  // Já aprovada: o passo fica bloqueado; aprovação, retrato e endereço continuam como estavam.
+  const ctx = setup();
+  t.after(ctx.close);
+  const r0 = await ready(ctx);
+  assert.equal((await r0.approve()).status, 200);
+  await legacy(ctx);
+  const before = ctx.DB.raw.prepare("SELECT snapshot_enc FROM ficha_versions").get().snapshot_enc;
+  const d = bridgeDeps(ctx);
+  await runCycle(d);
+  assert.equal(d.smtp.raws.length, 0, "transporte não chamado");
+  const s = step1(ctx.DB);
+  assert.equal(s.status, "blocked");
+  assert.equal(s.block_reason, "recipient_unverified");
+  assert.equal(ctx.DB.raw.prepare("SELECT snapshot_enc FROM ficha_versions").get().snapshot_enc, before, "retrato aprovado intacto");
+  assert.equal(ctx.DB.raw.prepare("SELECT status FROM ficha_approvals").get().status, "approved", "aprovação não reescrita");
+  await runCycle(d);
+  assert.equal(d.smtp.raws.length, 0, "continua bloqueado no ciclo seguinte");
+  // Ainda não aprovada: a aprovação pede nova versão.
+  const ctx2 = setup();
+  t.after(ctx2.close);
+  const r2 = await ready(ctx2);
+  await legacy(ctx2);
+  const a = await r2.approve();
+  assert.equal(a.status, 409);
+  assert.equal(a.data.error.code, "recipient_unverified");
+  assert.equal(ctx2.DB.raw.prepare("SELECT COUNT(*) n FROM send_outbox").get().n, 0);
+});
+
+test("A7: diário compara a parte local exata entre reservas; etiqueta anterior à correção não comprova a caixa", async () => {
+  const temp = () => fakeSmtp(() => ({ kind: "temporary", code: 451, text: "451" }));
+  const run = async (j, compass, smtp) => sendOne({ compass, smtp, imap: fakeImap(), journal: j, log: () => {}, recipientKey: KEY });
+  // Só a caixa da parte local muda entre as reservas: recusado.
+  {
+    const smtp = temp(), j = journal(), compass = fakeCompass([msg(), msg({ leaseToken: 2, to: LOCAL_CASE })]);
+    await run(j, compass, smtp);
+    const r = await run(j, compass, smtp);
+    assert.equal(r.reason, "recipient_changed");
+    assert.equal(smtp.raws.length, 1, "transporte não chamado para o endereço novo");
+  }
+  // Só a caixa do domínio muda: mesmo destinatário, a retentativa segue.
+  {
+    const smtp = temp(), j = journal(), compass = fakeCompass([msg(), msg({ leaseToken: 2, to: DOMAIN_CASE })]);
+    await run(j, compass, smtp);
+    await run(j, compass, smtp);
+    assert.equal(smtp.raws.length, 2);
+  }
+  // Reserva gravada por ponte anterior à correção (etiqueta t1, sem distinção de maiúsculas): mesma etiqueta não comprova a
+  // parte local; recusa antes do SMTP. Etiqueta t1 diferente comprova outro destinatário.
+  const { createHash: h, createHmac } = await import("node:crypto");
+  const t1 = (a) => `t1:${h("sha256").update(`eag-recipient-tag|${KEY}`).digest("hex").slice(0, 12)}:${createHmac("sha256", Buffer.from(KEY, "base64")).update(a.toLowerCase()).digest("hex")}`;
+  for (const [prior, reason] of [[INTERNAL, "recipient_unverified"], [OTHER, "recipient_changed"]]) {
+    const smtp = fakeSmtp(), j = journal();
+    j.claimed(msg(), t1(prior));
+    j.notSent(msg(), "temporário");
+    j.reported(msg());
+    const r = await run(j, fakeCompass([msg({ leaseToken: 2 })]), smtp);
+    assert.equal(r.reason, reason);
+    assert.equal(smtp.raws.length, 0, "transporte não chamado");
+  }
 });

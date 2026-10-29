@@ -40,9 +40,10 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 **Compliance, contato e envio:**
 - compliance: sanções, supressões, T11, oposição e exclusão pelo titular (inclusive evidências);
 - fichas com aprovação por hash;
-- envio pela ponte com os estados A2, A5 e A6 corrigidos na ponte 0.3.1, que não foi instalada.
+- envio pela ponte com os estados A2, A5 e A6 corrigidos; ponte 0.3.2, que não foi instalada;
+- identidade do destinatário (A7): parte local exata e domínio sem maiúsculas no Worker, na ponte e no diário. Versões geradas antes da correção ficam bloqueadas (`recipient_unverified`) até nova versão e aprovação (`revisao-2026-10-22/A7-CAIXA-DESTINATARIO-20261028.md`).
 
-**Verificação:** suíte completa `npm run check` com 734 + 2 + 52, sem falhas (28/10).
+**Verificação:** suíte completa `npm run check` com 734 + 2 + 56, sem falhas (28/10, depois do A7).
 
 ## Ainda não verificado no Worker
 
@@ -63,14 +64,15 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 
 A sequência completa, com detecção de falha e reversão do código sem restaurar o banco, está em `LEITOR-SITES-20261028.md` §8.
 
-A ponte 0.3.1 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-INTEGRADO-20261028.md` §6).
+A ponte 0.3.2 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-INTEGRADO-20261028.md` §6).
 
 ## Achados
 
 **Encerrados localmente:**
 - A1: exclusão de `person_evidence`.
 - A3 e A4: aviso legal e conciliação pelo leitor seguro.
-- A2, A5 e A6: estados da ponte (0.3.1, não instalada).
+- A2, A5 e A6: estados da ponte (não instalada).
+- A7: caixa da parte local na identidade do destinatário (28/10). Ao publicar o Worker, passos aprovados em versões antigas ficam bloqueados até nova aprovação.
 - Política única de transporte.
 - Desperdícios de lotes sem transporte.
 - **Integração do executor (28/10):**
@@ -80,7 +82,8 @@ A ponte 0.3.1 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
   - tempo limite cancelando a conexão.
 
 **Abertos:**
-- **A7:** maiúsculas na parte local do e-mail.
+- **Leitura de sites:** conciliação recebida depois do encerramento de 7 dias exige nova execução.
+- **Lote internacional de pessoas:** ainda não acompanha uma leitura pendente pedida por outro fluxo.
 - **Inconclusivos:**
   - nome cifrado na oposição depois da exclusão (decisão pendente);
   - CNPJ por site redirecionado (a Receita não foi conferida);
@@ -94,6 +97,6 @@ A ponte 0.3.1 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 ## Próxima ação
 
-Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Até lá, as tarefas locais independentes são:
-- tratar A7;
-- tratar os inconclusivos que dependem só de código.
+Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Até lá, as tarefas locais independentes são os inconclusivos que dependem só de código.
+
+O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `fe7bdd3` antecede a correção do A7: nenhum ZIP novo foi gerado.

@@ -1,4 +1,5 @@
 import { fail } from "./http.js";
+import { recipientIdentity } from "./email-address.js";
 const cache = new Map();
 const encode = (bytes) => btoa(String.fromCharCode(...bytes));
 const decode = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
@@ -97,6 +98,14 @@ export async function identifierHash(env, tenant, channel, value) {
   return [...new Uint8Array(digest)]
     .map((x) => x.toString(16).padStart(2, "0"))
     .join("");
+}
+
+// Hash da identidade exata do destinatário (A7): gravado no retrato das versões novas ao lado do emailHash; o pré-envio e
+// a aprovação conferem os dois.
+export async function recipientHash(env, tenant, email) {
+  const key = await secretKey(env, "SUPPRESSION_HMAC_KEY", { name: "HMAC", hash: "SHA-256" }, ["sign"]);
+  const digest = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${tenant}:email-recipient:${recipientIdentity(email)}`));
+  return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 // Chave da mensagem recebida (HMAC do Message-ID): reconhece a mesma mensagem relida com outro UID, inclusive depois

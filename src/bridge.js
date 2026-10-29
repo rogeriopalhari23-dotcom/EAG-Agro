@@ -104,7 +104,7 @@ const authenticate = (request, env, path) => authenticateService(request, env, p
 const bridgeActor = (tenant) => ({ id: "system-bridge", tenant_id: tenant, role: "system" });
 const OUTCOMES = new Set(["accepted", "temporary", "permanent", "indeterminate"]);
 // Recusa comprovadamente anterior ao SMTP (ponte 0.3.1+): códigos conhecidos; outro valor vira "pre_smtp".
-const REFUSALS = new Set(["envelope_invalid", "recipient_changed", "hash_mismatch", "pre_smtp"]);
+const REFUSALS = new Set(["envelope_invalid", "recipient_changed", "recipient_unverified", "hash_mismatch", "pre_smtp"]);
 
 export async function handleBridge(request, env, path, rid) {
   if (request.method !== "POST") fail(405, "method_not_allowed", "Método não permitido.");

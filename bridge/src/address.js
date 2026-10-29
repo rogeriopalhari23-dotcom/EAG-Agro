@@ -46,10 +46,15 @@ export function mailboxProblem(value) {
 
 export const mailboxMessage = (problem) => `E-mail não aceito para envio: ${MAILBOX_PROBLEMS[problem] ?? problem}. Informe um único endereço, como publicado na fonte.`;
 
-// Mesmo endereço: parte local idêntica (sem remover pontos nem sufixo +) e domínio sem distinção de maiúsculas, porque o
-// montador da mensagem grava o domínio em minúsculas. Nenhuma outra equivalência é aceita.
+// Identidade do destinatário: parte local idêntica (sem mudar maiúsculas, remover pontos nem sufixo +) e domínio sem
+// distinção de maiúsculas, porque o montador da mensagem grava o domínio em minúsculas. Nenhuma outra equivalência é
+// aceita. Mesma regra de recipientIdentity em src/email-address.js (vínculo do Worker com a versão aprovada) e da etiqueta
+// do diário (cycle.js).
+export function recipientIdentity(value) {
+  const at = value.lastIndexOf("@");
+  return `${value.slice(0, at)}@${value.slice(at + 1).toLowerCase()}`;
+}
 export function sameMailbox(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const i = a.lastIndexOf("@"), j = b.lastIndexOf("@");
-  return i > 0 && j > 0 && a.slice(0, i) === b.slice(0, j) && a.slice(i + 1).toLowerCase() === b.slice(j + 1).toLowerCase();
+  if (typeof a !== "string" || typeof b !== "string" || a.lastIndexOf("@") < 1 || b.lastIndexOf("@") < 1) return false;
+  return recipientIdentity(a) === recipientIdentity(b);
 }

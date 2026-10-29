@@ -132,7 +132,7 @@ test("A5: troca da chave da ponte entre tentativas não é troca de destinatári
   await sendOne({ compass, smtp, imap: fakeImap(), journal: j, log: () => {}, recipientKey: KEY });
   const r = await sendOne({ compass, smtp, imap: fakeImap(), journal: j, log: () => {}, recipientKey: KEY2 });
   assert.equal(r.sent, true, "mesmo endereço com a chave nova: segue");
-  assert.ok(j.priorRecipients(msg({ leaseToken: 9 })).every((x) => /^t1:[0-9a-f]{12}:[0-9a-f]{64}$/.test(x)), "etiqueta com identificação da chave, sem o endereço");
+  assert.ok(j.priorRecipients(msg({ leaseToken: 9 })).every((x) => /^t2:[0-9a-f]{12}:[0-9a-f]{64}$/.test(x)), "etiqueta com identificação da chave, sem o endereço");
   // Outro passo: falha temporária e troca de endereço com a mesma chave → recusa antes do SMTP, informada como tal.
   const smtp2 = fakeSmtp(() => ({ kind: "temporary", code: 451, text: "451" }));
   await sendOne({ compass, smtp: smtp2, imap: fakeImap(), journal: j, log: () => {}, recipientKey: KEY2 });

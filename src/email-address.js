@@ -45,4 +45,13 @@ export function mailboxProblem(value) {
   return null;
 }
 
+// Identidade do destinatário no envio (A7, 2026-10-28): parte local exata (sem mudar maiúsculas, remover pontos nem
+// sufixo +) e domínio sem distinção de maiúsculas. É a regra de sameMailbox na ponte (bridge/src/address.js). O hash das
+// supressões, da oposição e do descadastro (normalizeIdentifier) continua sem distinção de maiúsculas no endereço todo:
+// reconhece também a outra caixa (proteção mais ampla), mas não comprova o destinatário aprovado.
+export function recipientIdentity(value) {
+  const at = value.lastIndexOf("@");
+  return `${value.slice(0, at)}@${value.slice(at + 1).toLowerCase()}`;
+}
+
 export const mailboxMessage = (problem) => `E-mail não aceito para envio: ${MAILBOX_PROBLEMS[problem] ?? problem}. Informe um único endereço, como publicado na fonte.`;

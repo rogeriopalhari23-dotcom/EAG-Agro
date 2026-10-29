@@ -5,7 +5,7 @@
 // A cópia interna segue a mesma regra e nunca interfere no passo do prospect.
 import { createHash, createHmac } from "node:crypto";
 import { buildRaw, messageHash } from "./mail.js";
-import { mailboxProblem, sameMailbox } from "./address.js";
+import { mailboxProblem, sameMailbox, recipientIdentity } from "./address.js";
 
 // Destinatário efetivo = destinatário entregue pelo Compass (que já o conferiu contra a versão aprovada): endereço único
 // no formato de envio; envelope com exatamente esse endereço; cabeçalho To só com ele; nenhum Cc, Bcc ou outro
@@ -23,12 +23,22 @@ export function recipientProblem(expected, from, raw, envelope) {
   if (RECIPIENT_HEADERS.test(head)) return "cabeçalho com destinatário adicional";
   return null;
 }
-// Etiqueta do destinatário no diário: HMAC com a chave da ponte (o diário nunca guarda o endereço), prefixada pela
-// identificação da chave (t1:<id>:). Etiquetas de outra chave (troca da BRIDGE_HMAC_KEY) ou sem prefixo não são
-// comparadas: troca de chave não é troca de destinatário (o vínculo com a aprovação continua no Compass).
+// Etiqueta do destinatário no diário: HMAC com a chave da ponte (o diário nunca guarda o endereço) da identidade do
+// destinatário (parte local exata, domínio sem maiúsculas), prefixada pela identificação da chave (t2:<id>:). Etiquetas de
+// outra chave (troca da BRIDGE_HMAC_KEY) ou sem prefixo não são comparadas: troca de chave não é troca de destinatário (o
+// vínculo com a aprovação continua no Compass). Etiqueta t1 da mesma chave (ponte anterior ao A7, endereço todo em
+// minúsculas): diferente comprova outro destinatário; igual não comprova a caixa da parte local e recusa antes do SMTP.
 const keyId = (key) => createHash("sha256").update(`eag-recipient-tag|${key}`).digest("hex").slice(0, 12);
-const recipientTag = (key, address) => (key ? `t1:${keyId(key)}:${createHmac("sha256", Buffer.from(key, "base64")).update(String(address).toLowerCase()).digest("hex")}` : null);
-const sameKeyTags = (tags, tag) => tags.filter((x) => x.startsWith(tag.slice(0, tag.lastIndexOf(":") + 1)));
+const hmac = (key, v) => createHmac("sha256", Buffer.from(key, "base64")).update(v).digest("hex");
+const recipientTag = (key, address) => (key ? `t2:${keyId(key)}:${hmac(key, recipientIdentity(String(address)))}` : null);
+function priorRecipientProblem(tags, key, address) {
+  if (!key) return null;
+  const tag = recipientTag(key, address), legacy = `t1:${keyId(key)}:`;
+  if (tags.some((x) => x.startsWith(`t2:${keyId(key)}:`) && x !== tag)) return "recipient_changed";
+  const old = tags.filter((x) => x.startsWith(legacy));
+  if (old.some((x) => x !== `${legacy}${hmac(key, String(address).toLowerCase())}`)) return "recipient_changed";
+  return old.length ? "recipient_unverified" : null;
+}
 // Recusa comprovadamente anterior ao SMTP (nada foi entregue ao servidor de envio). Vai ao Compass como "indeterminate"
 // (o que um Compass antigo entende e nunca reenvia sozinho) com refusedBeforeSmtp, que o Compass novo grava como passo
 // bloqueado com o motivo, sem contar no teto de envio nem no intervalo.
@@ -139,7 +149,9 @@ export async function sendOne({ compass, smtp, imap, journal, log, fault, copyAl
     return { sent: false, reason: "already_accepted" };
   }
   // Nova reserva do mesmo passo com outro destinatário (retomada ou retentativa): nunca segue para o endereço novo.
-  if (tag && sameKeyTags(journal.priorRecipients(m), tag).some((x) => x !== tag)) return notSent("destinatário difere do registrado em reserva anterior deste passo", "recipient_changed");
+  const prior = priorRecipientProblem(journal.priorRecipients(m), recipientKey, m.to);
+  if (prior === "recipient_changed") return notSent("destinatário difere do registrado em reserva anterior deste passo", prior);
+  if (prior) return notSent("reserva anterior deste passo gravada sem a parte local exata do destinatário; não comprovado", prior);
   // Conferência local: o que vai sair é o que Rogério aprovou (mesmo hash do congelamento da ficha).
   if (messageHash(m.subject, m.text, m.html) !== m.sha256) return notSent("hash local diferente do aprovado", "hash_mismatch");
   // Endereço fora do formato nem chega ao montador da mensagem.
@@ -178,7 +190,7 @@ export async function sendCopyOne({ compass, smtp, imap, journal, log, fault, co
     await report("permanent", "destinatário da cópia fora da lista local da ponte; não enviada");
     return { copied: false, reason: "copy_target_not_allowed" };
   }
-  if (mailboxProblem(c.to) || (tag && sameKeyTags(journal.copy.priorRecipients(c), tag).some((x) => x !== tag))) {
+  if (mailboxProblem(c.to) || priorRecipientProblem(journal.copy.priorRecipients(c), recipientKey, c.to)) {
     journal.copy.notSent(c, "destinatário da cópia fora do formato ou diferente da reserva anterior; não enviada");
     await report("indeterminate", "destinatário da cópia fora do formato ou diferente da reserva anterior; não enviada");
     return { copied: false, reason: "copy_invalid" };

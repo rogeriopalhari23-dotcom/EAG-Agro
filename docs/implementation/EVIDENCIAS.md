@@ -4567,3 +4567,20 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
   - `npm run check`: 734 + 2 + 52, sem falhas.
 - **Medido:** a recuperação acrescenta 1 leitura por chamada do executor; a falha persistente parou em 4 tentativas em 50 chamadas.
 - Nenhuma publicação, produção, migração remota, alteração da ponte ativa, Brave, gasto, contato ou envio. A7 e os inconclusivos continuam abertos.
+
+## 2026-10-28 — A7: identidade do destinatário com a parte local exata (só local)
+
+- **Detalhe:** `revisao-2026-10-22/A7-CAIXA-DESTINATARIO-20261028.md`.
+- **Reproduzido:** o vínculo do Worker com a versão aprovada e a etiqueta do diário ignoravam a caixa da parte local; a ponte não ignorava. Trocar só essa caixa depois da aprovação chamava o transporte 1 vez para o endereço alterado, e a retentativa também passava pelo diário.
+- **Corrigido:**
+  - regra única nas duas validações (`recipientIdentity`);
+  - `recipientHash` no retrato das versões novas, exigido na aprovação e no pré-envio;
+  - etiqueta `t2` no diário (ponte 0.3.2).
+- **Registros anteriores:** sem reescrita.
+  - Versão sem a identidade exata fica bloqueada (`recipient_unverified`) ou recusa a aprovação.
+  - Etiqueta `t1` não comprova a caixa e recusa antes do SMTP.
+- **Testes:**
+  - `bridge/test/destinatario.test.mjs`, de 9 para 13;
+  - contraprova com o código de `fe7bdd3`: 3 falhas pelo comportamento (transporte chamado);
+  - A2, A5, A6, retentativa e cópia sem mudança de comportamento; só o formato da etiqueta mudou no teste do A5.
+- O pacote `fe7bdd3` antecede esta correção. Nenhum ZIP novo, publicação, migração, instalação da ponte, Brave, gasto, contato ou envio real.

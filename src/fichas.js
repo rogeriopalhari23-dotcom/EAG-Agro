@@ -5,7 +5,7 @@ import { internationalGate } from "./selections.js";
 import { generateSequenceEn, commodityDisplayEn, TEMPLATES_EN_VERSION, GAP_NOTE } from "./templates/prospeccao-vendas-en.js";
 import { bodyJson, fail, str, oneOf, requireRole, WRITE_ROLES, APPROVER_ROLES } from "./http.js";
 import { statement as s, commit, auditStatement, now, parameters, product } from "./store.js";
-import { encryptPii, decryptPii, identifierHash } from "./crypto.js";
+import { encryptPii, decryptPii, identifierHash, recipientHash } from "./crypto.js";
 import { isSuppressed } from "./operations.js";
 import { canHaveFicha, contactTargetFlag } from "./profiles.js";
 import { generateSequence, commodityDisplay, SKILL_SHA256, TEMPLATES_VERSION, GENERATOR_VERSION } from "./templates/prospeccao-vendas.js";
@@ -94,7 +94,7 @@ async function context(env, actor, companyId, campaignId, contactIds, opts = {})
     if (c.market === "international" && !ct.timezone) fail(422, "timezone_pending", "Fuso do destinatário pendente (R18.6).");
     recipients.push({
       contactId: ct.id, role: ct.prospect_role, kind: ct.contact_kind, fullName, jobTitle, sourceLabel: ct.source_label, linkedin: !!linkedin,
-      relationshipNote: ct.relationship_note, emailHash: ct.email_hash, timezone: ct.timezone || null,
+      relationshipNote: ct.relationship_note, emailHash: ct.email_hash, recipientHash: await recipientHash(env, actor.tenant_id, email), timezone: ct.timezone || null,
       // A-ID11: tipo e URL da fonte cadastrados decidem a frase de origem do rodapé (nunca o rótulo livre).
       sourceKind: ct.source_kind ?? null, sourceUrl: ct.source_url ?? null,
     });
@@ -177,7 +177,7 @@ async function buildVersion(env, actor, fichaId, versionNo, ctx, edits = []) {
     productId: ctx.product.id, commodity: ctx.product.commodity, profileId: ctx.profile?.id ?? null,
     icpStatus: ctx.profile?.icp_status ?? null, fichaNote: [ctx.gate.note, gapNote].filter(Boolean).join(" ") || null, timezone: ctx.timezone, language: ctx.language, languageBasis: ctx.languageBasis, purpose: ctx.purpose,
     declarationIds: ctx.declarationIds,
-    recipients: ctx.recipients.map((r) => ({ contactId: r.contactId, role: r.role, emailHash: r.emailHash, timezone: r.timezone, targetFlag: contactTargetFlag(r.jobTitle, r.relationshipNote) })),
+    recipients: ctx.recipients.map((r) => ({ contactId: r.contactId, role: r.role, emailHash: r.emailHash, recipientHash: r.recipientHash, timezone: r.timezone, targetFlag: contactTargetFlag(r.jobTitle, r.relationshipNote) })),
     skill: SKILL_SHA256, templates: templatesVersion, generator: GENERATOR_VERSION, edits: edits.length,
   });
   const statements = [
@@ -342,8 +342,10 @@ export async function approve(request, env, actor, rid, id) {
     // Só um único endereço no formato de envio, e o mesmo da versão gerada (hash no retrato da versão).
     if (to && mailboxProblem(to)) fail(409, "email_address_unsupported", mailboxMessage(mailboxProblem(to)), { problem: mailboxProblem(to) });
     const listed = (snap.recipients ?? []).find((r) => r.contactId === contactId);
-    if (!to || !listed?.emailHash || listed.emailHash !== (await identifierHash(env, actor.tenant_id, "email", to)))
+    if (!to || !listed?.emailHash || listed.emailHash !== (await identifierHash(env, actor.tenant_id, "email", to)) || (listed.recipientHash && listed.recipientHash !== (await recipientHash(env, actor.tenant_id, to))))
       fail(409, "recipient_changed", "O e-mail do destinatário difere do registrado nesta versão: gere nova versão.");
+    // Versão gerada antes da identidade exata (A7): o retrato não comprova a caixa da parte local; nada é reescrito.
+    if (!listed.recipientHash) fail(409, "recipient_unverified", "Esta versão foi gerada antes da conferência exata do destinatário: gere nova versão.");
     const co = await s(env, "SELECT country_code FROM companies WHERE id=?", f.company_id).first();
     if (!internalTestException(env, ch.state, to) && !(await emailT11Cleared(env, actor.tenant_id, co?.country_code)))
       fail(409, "t11_pending", `Validação T11 do e-mail automático (${String(co?.country_code || "?").toLowerCase()}_email_automatic) ausente ou revogada: o registro é do Administrador, com evidências.`);
