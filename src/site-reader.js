@@ -304,6 +304,16 @@ async function applySubject(env, tenant, row, sub, rid, at) {
   // (empresa descartada, busca encerrada, site trocado, oposição ou dados já atualizados), o pedido é encerrado sem
   // aplicação, com o motivo — nunca "aplicado".
   for (const id of delivered) await s(env, "UPDATE site_read_requests SET status='applied',note=NULL,next_apply_at=NULL,updated_at=? WHERE read_id=? AND subject_type=? AND subject_id=? AND status IN ('waiting','failed')", at, id, sub.type, sub.id).run();
+  // Leitura tardia aplicada a uma empresa (pessoas, canais): a avaliação por oferta de cada prospecção que pediu é
+  // refeita com a versão guardada nela (src/offers.js); grava só se algo mudou. Falha aqui não desfaz a aplicação.
+  if (sub.type === "company" && sub.requesters.length && ["people", "channels"].includes(outcome)) {
+    try {
+      const { reassessAfterArrival } = await import("./offers.js");
+      await reassessAfterArrival(env, readerActor(tenant), rid, sub.id, sub.requesters);
+    } catch (e) {
+      console.error("offer_reassess_failed", { message: String(e?.message ?? "").slice(0, 120) });
+    }
+  }
   if (delivered.has(row.id)) return { subject: sub.type, outcome };
   if (outcome === "skipped") await mark("expired", "não aplicada: a empresa ou a busca mudou (descartada, encerrada ou sem aderência)");
   else await mark("expired", "a operação de origem rodou sem usar esta leitura (site atual diferente ou dados já atualizados)");

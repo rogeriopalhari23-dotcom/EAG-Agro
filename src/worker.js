@@ -192,7 +192,14 @@ async function route(request, env, rid, internalActor = null) {
   if (path === "/api/guidelines" && method === "GET") return response(offers.guidelines());
   const gdr = path.match(/^\/api\/guidelines\/([a-z-]+)\/report$/);
   if (gdr && method === "GET") return response(await offers.report(env, actor, { guidelineKey: gdr[1] }));
-  if (path === "/api/offers" && method === "GET") return response(await offers.listOffers(env, actor));
+  if (path === "/api/offers" && method === "GET") return response(await offers.listOffers(env, actor, { productId: u.searchParams.get("productId"), market: u.searchParams.get("market") }));
+  if (path === "/api/offers/focus" && method === "GET") return response(await offers.focus(env, actor, { productId: u.searchParams.get("productId"), market: u.searchParams.get("market"), offerId: u.searchParams.get("offerId") }));
+  const ofv = path.match(/^\/api\/offers\/([0-9a-f-]{36})\/validate$/);
+  if (ofv && method === "POST") return response(await offers.validateOffer(request, env, actor, rid, ofv[1]));
+  const cof = path.match(/^\/api\/companies\/([^/]+)\/offer-assessments$/);
+  if (cof && method === "GET") return response(await offers.companyAssessments(env, actor, cof[1]));
+  const cur = path.match(/^\/api\/companies\/([^/]+)\/units\/([^/]+)\/receiving$/);
+  if (cur && method === "POST") return response(await offers.markReceivingUnit(request, env, actor, rid, cur[1], cur[2]));
   if (path === "/api/offers" && method === "POST") return response(await offers.createOffer(request, env, actor, rid), 201);
   if (path === "/api/offer-assessments" && method === "POST") return response(await offers.createAssessment(request, env, actor, rid), 201);
   const ofr = path.match(/^\/api\/offers\/([0-9a-f-]{36})(?:\/(report))?$/);

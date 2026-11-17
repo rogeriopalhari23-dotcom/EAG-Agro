@@ -35,6 +35,7 @@ import { existingCompatible, addRelationsToInvestigate } from "../compatibility.
 import { destinationsFor, productsOf } from "../destinations.js";
 import { availabilityFor, byCountry, recordAssessment, reassessRoute as reassessPair, EXPLORER_ID } from "../availability.js";
 import { catchUpStatus } from "../importers.js";
+import { loadOffer, checkSearchScope, guidelineForProduct, assessJobCompanies, jobFit } from "../offers.js";
 const ADMIN_ROLES = new Set(["admin"]);
 // Produto com o nome da commodity da lista única do catálogo.
 const productL = async (env, tenant, id) => {
@@ -203,7 +204,7 @@ async function jobOf(env, tenant, id) {
 export async function getJob(env, actor, id) {
   const j = await jobOf(env, actor.tenant_id, id);
   const ev = (await s(env, "SELECT * FROM prospect_job_events WHERE job_id=? ORDER BY at, rowid", id).all()).results;
-  return jobView(j, ev);
+  return { ...jobView(j, ev), fit: await jobFit(env, actor, j) };
 }
 // Registro no andamento de uma prospecção (usado pela exploração em segundo plano para dizer por que começou).
 export const noteJob = (env, jobId, at, step, outcome, message, detail) => commit(env, [event(env, jobId, at, step, outcome, message, detail)]);
@@ -229,10 +230,24 @@ export async function createJob(request, env, actor, rid, deps = {}) {
     input.location = { iso3: c.iso3, iso2: c.iso2, country: c.name_pt };
     if (i.hs6 != null) input.hs6 = [str(i.hs6, "código HS", 6)];
   }
+  // Oferta da EAG (versão escolhida) ou inteligência de mercado. Conferida ANTES de qualquer consulta externa: produto,
+  // mercado e destino autorizado. A versão fica guardada na prospecção (retomadas e leituras tardias usam a mesma).
+  if (i.offerId != null && i.offerId !== "") {
+    const o = await loadOffer(env, actor.tenant_id, str(i.offerId, "oferta", 80));
+    if (o.product_id !== p.id) fail(422, "offer_product_mismatch", "A oferta escolhida é de outro produto.");
+    const m = checkSearchScope(o, market, input.location);
+    input.offer = { id: o.id, code: o.code, version: o.version, contentHash: o.content_hash, guidelineKey: o.guideline_key ?? null };
+    input.mode = m.mode;
+    if (m.mode !== "offer_linked") input.modeReasons = m.reasons;
+    input.guidelineKey = o.guideline_key ?? guidelineForProduct(p.commodity, market)?.key ?? null;
+  } else {
+    input.mode = "market_intelligence";
+    input.guidelineKey = guidelineForProduct(p.commodity, market)?.key ?? null;
+  }
   // Pesquisa igual ainda em andamento (inclusive aguardando dados ou decisão): reaproveita a mesma, sem duplicar.
   const same = (await s(env, "SELECT id,input_json FROM prospect_jobs WHERE tenant_id=? AND market=? AND status IN ('queued','running','waiting','needs_decision','paused')", actor.tenant_id, market).all()).results.find((r) => {
     const x = parse(r.input_json, {});
-    return x.productId === input.productId && JSON.stringify(x.location) === JSON.stringify(input.location) && JSON.stringify(x.radius ?? null) === JSON.stringify(input.radius ?? null);
+    return x.productId === input.productId && JSON.stringify(x.location) === JSON.stringify(input.location) && JSON.stringify(x.radius ?? null) === JSON.stringify(input.radius ?? null) && (x.offer?.id ?? null) === (input.offer?.id ?? null);
   });
   if (same) return { ...(await getJob(env, actor, same.id)), reused: true };
   const profile = await ensureProfile(env, actor, rid);
@@ -253,15 +268,28 @@ export async function createJob(request, env, actor, rid, deps = {}) {
     input.evidenceAtStart = { line: hit.line, basis: hit.basis, hs6: hit.products.flatMap((x) => x.hs6) };
   }
   const where = market === "national" ? `${input.location.municipality}/${input.location.region}, ${input.radius.value} ${input.radius.unit}` : input.location.country;
-  const name = `${commodityLabel(p)}${varietyOf(p) ? ` ${varietyOf(p)}` : ""} — ${where}`;
+  const name = `${commodityLabel(p)}${varietyOf(p) ? ` ${varietyOf(p)}` : ""} — ${where}${input.offer ? ` · ${input.offer.code} v${input.offer.version}` : ""}`;
   const id = crypto.randomUUID(), at = now();
   await commit(env, [
     s(env, "INSERT INTO prospect_jobs(id,tenant_id,market,name,input_json,profile_id,policy_id,status,step,state_json,next_run_at,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued','plan','{}',?,?,?,?)", id, actor.tenant_id, market, name, JSON.stringify(input), profile.id, policy?.id ?? null, at, actor.id, at, at),
     event(env, id, at, "plan", "ok", `Prospecção iniciada (${market === "national" ? "nacional" : "internacional"}): ${name}. Perfil comprador v${profile.version}${policy ? `; política de pesquisa v${policy.version}` : "; sem política de pesquisa vigente"}.`),
-    auditStatement(env, actor, rid, "prospect_job.created", "prospect_job", id, { market, productId: p.id, input, profileVersion: profile.version, policyVersion: policy?.version ?? null }),
+    auditStatement(env, actor, rid, "prospect_job.created", "prospect_job", id, { market, productId: p.id, input, profileVersion: profile.version, policyVersion: policy?.version ?? null, offer: input.offer ?? null, mode: input.mode }),
   ]);
   await enqueue(env, id);
   return getJob(env, actor, id);
+}
+// Avaliação das empresas da prospecção pela oferta guardada nela (src/offers.js). Resumo para o relatório; o detalhe é
+// lido na hora (GET da prospecção), com a situação atual da oferta.
+async function offerFitStep(ctx, list) {
+  const seen = new Set();
+  const companies = list.filter((x) => x.companyId && !seen.has(x.companyId) && seen.add(x.companyId));
+  if (!companies.length || (!ctx.input.offer && !ctx.input.guidelineKey)) return null;
+  const r = await assessJobCompanies(ctx.env, ctx.actor, `job:${ctx.job.id}`, ctx.job, companies, ctx.now());
+  if (!r) return null;
+  const count = (f) => r.items.filter(f).length;
+  const out = { mode: r.mode, offer: r.offer, guidelineKey: r.guidelineKey, assessed: r.items.length, written: r.written, recommendable: count((x) => x.recommendable), incompatible: count((x) => x.outcome === "incompatible"), investigating: count((x) => x.outcome === "investigating"), priority: { A: count((x) => x.priority === "A"), B: count((x) => x.priority === "B"), C: count((x) => x.priority === "C") }, assessedAt: r.assessedAt };
+  ctx.log("report", "ok", `${r.mode === "offer_linked" ? `Compatibilidade com a oferta ${r.offer.code} v${r.offer.version}` : "Inteligência de mercado (sem oferta validada)"}: ${out.assessed} empresa(s) avaliada(s), ${out.recommendable} recomendável(is), ${out.incompatible} incompatível(is) com a oferta (mantidas no cadastro), ${out.investigating} em investigação; prioridade A ${out.priority.A}, B ${out.priority.B}, C ${out.priority.C}. ${out.written} avaliação(ões) gravada(s); nenhuma consulta externa.`);
+  return out;
 }
 async function enqueue(env, id, delaySeconds) {
   if (!env.ASYNC_QUEUE) return;
@@ -754,6 +782,8 @@ const NATIONAL = {
         evidence: { confirming: profile.evidence?.confirming ?? ["own_source", "official_record"] },
         locale: { language: "pt-BR", timezone: "America/Sao_Paulo" },
         compliance: { scope: "br_email_automatic" },
+        // Oferta (versão) ou inteligência de mercado: referência guardada também na rodada.
+        offer: input.offer ?? null, mode: input.mode ?? "market_intelligence", guidelineKey: input.guidelineKey ?? null,
       };
       const res = await ctx.call("/api/rounds", "POST", { name: `Prospecção — ${ctx.job.name}`, config });
       if (!ok(res)) return { decision: { kind: "configuration", message: `A rodada não pôde ser configurada: ${errText(res)}`, items: res.data?.error?.details?.ufs ? [`Estados possíveis: ${res.data.error.details.ufs.join(", ")}`] : undefined } };
@@ -1057,6 +1087,10 @@ const NATIONAL = {
       technical: gap,
     };
     if (gap) summary.nextAction = `Pendência técnica (não depende de aprovação): ${gap.action}. Depois: ${summary.nextAction}`;
+    // Compatibilidade com a oferta guardada nesta prospecção (ou inteligência de mercado pela diretriz): só leitura do
+    // cadastro e das evidências, sem consulta externa; grava apenas o que mudou desde a última avaliação.
+    const useOf = (x) => ({ use: x.assessment?.commodityUse?.status, useSource: (x.assessment?.commodityUse?.sources ?? []).map((e) => e.url ?? e.sourceUrl ?? e.source).find(Boolean) ?? null });
+    summary.offerFit = await offerFitStep(ctx, [...registered.map((x) => ({ companyId: x.registration.company_id, name: x.names?.[0], hint: useOf(x) })), ...(ctx.state.existing?.items ?? []).map((x) => ({ companyId: x.companyId, name: x.name }))]);
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} cadastrada(s) em descoberta, ${summary.exceptions} na fila de exceções. ${summary.nextAction}`);
     return { summary };
   },
@@ -1414,6 +1448,7 @@ const INTERNATIONAL = {
       summary.partial = true;
       summary.nextAction = `Pendência técnica (não depende de aprovação): ${summary.technical.action}. Depois: ${summary.nextAction}`;
     }
+    summary.offerFit = await offerFitStep(ctx, [...cards.map((c) => ({ companyId: c.companyId ?? c.id, name: c.name ?? c.legalName })), ...(ctx.state.existing?.items ?? []).map((x) => ({ companyId: x.companyId, name: x.name }))]);
     summary.assessment = await assess(ctx, summary);
     ctx.log("report", "ok", `Relatório: ${summary.candidates} candidata(s), ${summary.registered} empresa(s) na busca, ${summary.exceptions} exceção(ões). ${summary.nextAction}`);
     return { summary };

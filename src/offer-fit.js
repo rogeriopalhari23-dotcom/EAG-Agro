@@ -45,7 +45,8 @@ export function offerMode(offer, at = new Date().toISOString()) {
   if (!offer) return { mode: "market_intelligence", reasons: ["sem oferta vinculada"], gaps: [] };
   const t = offer.terms ?? {};
   const reasons = [], gaps = [];
-  if (!offer.validated_by_name || !offer.validated_at) reasons.push("oferta sem validação registrada pela EAG");
+  // Validação = registro próprio (gestor ou Administrador, src/offers.js validateOffer); nome digitado não vale.
+  if (!offer.validation?.validated_at) reasons.push("oferta sem validação registrada por gestor comercial ou Administrador");
   if (!offer.valid_until) reasons.push("vigência não informada");
   else if (String(offer.valid_until) < String(at).slice(0, 10)) reasons.push(`oferta vencida em ${offer.valid_until}`);
   if (!offer.product_id) reasons.push("produto não informado");
@@ -83,7 +84,11 @@ export function evaluateFilters({ terms = {}, facts = {}, mode = "market_intelli
 
   // 2. Geografia: unidade de recebimento, nunca a matriz.
   const u = facts.unit ?? {};
-  if (!u.country || !RECEIVING.has(u.role)) set("geography", N, u.role === "headquarters" ? "só a matriz é conhecida; a localização da matriz não substitui a unidade de recebimento" : "unidade de recebimento não identificada");
+  const where = [u.municipality, u.uf].filter(Boolean).join("/") || u.country;
+  const inside = mode === "offer_linked" && terms.authorizedRegions?.length ? (inRegions(u, terms.excludedRegions) ? "em região excluída" : inRegions(u, terms.authorizedRegions) ? "em região autorizada" : "fora das regiões autorizadas") : null;
+  if (!u.country || !RECEIVING.has(u.role))
+    set("geography", N, u.role === "headquarters" ? "só a matriz é conhecida; a localização da matriz não substitui a unidade de recebimento"
+      : u.country ? `estabelecimento conhecido em ${where}${inside ? ` (${inside})` : ""}; papel de unidade de recebimento a confirmar` : "unidade de recebimento não identificada");
   else if (blockedCountries.includes(u.country)) set("geography", I, `destino ${u.country} bloqueado pela política vigente`);
   else if (inRegions(u, terms.excludedRegions)) set("geography", I, "unidade em região excluída pela oferta");
   else if (mode !== "offer_linked" || !terms.authorizedRegions?.length) set("geography", N, "sem região autorizada por oferta validada (regiões da diretriz orientam a busca, não autorizam)");
@@ -215,6 +220,22 @@ export function assessFit({ offer = null, guideline = null, facts = {}, criteria
     score, priority: priority.priority, priorityReason: priority.reason, ...stage, access: acc,
     note: "Pontuação e prioridade não substituem filtros, crédito, qualificação nem autorização de contato.",
   };
+}
+
+// ---------- próximo passo (texto operacional; não aprova, não contata) ----------
+export function nextStep(r) {
+  if (r.exclusion) return "Não recomendar para esta oferta: exclusão nominal da oferta (a empresa continua no cadastro).";
+  if (r.outcome === "incompatible") {
+    const k = FILTERS.find((x) => r.filters[x].state === I);
+    return `Não recomendar para esta oferta: ${FILTER_LABEL[k]} — ${r.filters[k].reason}. A empresa continua no cadastro e pode servir a outra oferta.`;
+  }
+  if (r.complianceHold) return "Decisão de compliance da EAG antes de qualquer passo comercial com este destino.";
+  if (r.mode !== "offer_linked") return `Inteligência de mercado: ${r.modeReasons?.[0] ?? "sem oferta validada"}. Validar uma oferta antes de tratar como oportunidade.`;
+  if (r.stage === "viable_opportunity") return "Oportunidade compatível: seguir as aprovações internas e registrar no CRM da EAG. Contato só pelas regras de compliance e aprovação.";
+  const k = FILTERS.find((x) => r.filters[x].state === N);
+  if (k) return `Confirmar ${FILTER_LABEL[k].toLowerCase()}: ${r.filters[k].reason}.`;
+  if (r.missing?.length) return `Qualificação comercial: confirmar ${r.missing.length} informação(ões) do comprador (necessidade, especificação, volume, destino, condições, interesse).`;
+  return "Revisar a avaliação.";
 }
 
 // ---------- relatórios (etapa 9 do Prompt 1) sobre avaliações já gravadas ----------

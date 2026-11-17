@@ -171,9 +171,14 @@ test("ofertas: duas ofertas do mesmo milho com regiões e pagamentos diferentes;
   const ctx = setup();
   t.after(ctx.close);
   const { api, DB } = ctx;
-  const base = { productId: "product-03", guidelineKey: "milho-mi", market: "domestic", minLot: { raw: "15.500 sacas de 60 kg (930 toneladas)", value: 15500, unit: "sc60" }, credit: "not_allowed", validUntil: "2099-12-31", validatedByName: "Responsável fictício", validatedAt: "2026-11-17", documents: ["nota fiscal (fictício)"], logistics: { status: "pending", raw: "Sobre rodas" } };
-  const sp = (await api("/api/offers", "POST", { ...base, code: "EAG-MILHO-001", authorizedRegions: [{ kind: "uf", code: "SP" }, { kind: "uf", code: "MG" }], payment: { status: "approved", terms: ["à vista"] } })).data;
-  const go = (await api("/api/offers", "POST", { ...base, code: "EAG-MILHO-002", authorizedRegions: [{ kind: "uf", code: "GO" }, { kind: "uf", code: "MT" }], payment: { status: "pending", raw: "A combinar" } })).data;
+  const base = { productId: "product-03", guidelineKey: "milho-mi", market: "domestic", minLot: { raw: "15.500 sacas de 60 kg (930 toneladas)", value: 15500, unit: "sc60" }, credit: "not_allowed", validUntil: "2099-12-31", documents: ["nota fiscal (fictício)"], logistics: { status: "pending", raw: "Sobre rodas" } };
+  // Cadastro não valida; a validação é ação própria de gestor ou Administrador (o nome digitado no cadastro é recusado).
+  assert.equal((await api("/api/offers", "POST", { ...base, code: "EAG-MILHO-009", validatedByName: "Alguém", validatedAt: "2026-11-17" })).data.error.code, "validation_is_separate_action");
+  const validated = async (body) => { const o = (await api("/api/offers", "POST", body)).data; const v = await api(`/api/offers/${o.id}/validate`, "POST", { confirm: true, responsibleName: "Responsável fictício", basis: "e-mail do fornecedor (fictício)" }); assert.equal(v.status, 200, JSON.stringify(v.data)); return v.data; };
+  const sp = await validated({ ...base, code: "EAG-MILHO-001", authorizedRegions: [{ kind: "uf", code: "SP" }, { kind: "uf", code: "MG" }], payment: { status: "approved", terms: ["à vista"] } });
+  const go = await validated({ ...base, code: "EAG-MILHO-002", authorizedRegions: [{ kind: "uf", code: "GO" }, { kind: "uf", code: "MT" }], payment: { status: "pending", raw: "A combinar" } });
+  assert.equal(sp.validation.validated_by, "system-admin");
+  assert.equal(sp.status.mode, "offer_linked");
   assert.equal(sp.version, 1);
   assert.equal(go.terms.payment.status, "pending");
   assert.equal(go.terms.logistics.raw, "Sobre rodas", "texto original, sem Incoterm");
@@ -207,7 +212,7 @@ test("ofertas: duas ofertas do mesmo milho com regiões e pagamentos diferentes;
   assert.equal(DB.raw.prepare("SELECT COUNT(*) n FROM companies WHERE legal_name='Rações Fictícias Ltda'").get().n, 1, "mesma empresa entre ofertas");
 
   // Nova versão da oferta 002: as avaliações anteriores continuam na versão 1 e no hash dela.
-  const go2 = (await api("/api/offers", "POST", { ...base, code: "EAG-MILHO-002", authorizedRegions: [{ kind: "uf", code: "MT" }], payment: { status: "pending", raw: "A combinar" } })).data;
+  const go2 = await validated({ ...base, code: "EAG-MILHO-002", authorizedRegions: [{ kind: "uf", code: "MT" }], payment: { status: "pending", raw: "A combinar" } });
   assert.equal(go2.version, 2);
   const old = DB.raw.prepare("SELECT * FROM offer_assessments WHERE offer_id=?").get(go.id);
   assert.equal(old.offer_content_hash, go.content_hash);
@@ -222,22 +227,27 @@ test("ofertas: duas ofertas do mesmo milho com regiões e pagamentos diferentes;
   const repV2 = (await api(`/api/offers/${go2.id}/report`)).data;
   assert.equal(repV2.discarded.length, 1);
   assert.match(repV2.discarded[0].reasons.join(" "), /Geografia/);
-  assert.equal((await api("/api/offers")).data.items.find((o) => o.code === "EAG-MILHO-002").version, 2);
+  assert.deepEqual((await api("/api/offers")).data.items.filter((o) => o.code === "EAG-MILHO-002").map((o) => o.version), [2, 1], "todas as versões, a mais nova primeiro");
 });
 
 test("ofertas: incompleta ou vencida mantém a inteligência de mercado; Irã exige compliance; B2Brazil recusado na avaliação", async (t) => {
   const ctx = setup();
   t.after(ctx.close);
   const { api } = ctx;
-  const expired = (await api("/api/offers", "POST", { code: "EAG-CAFE-001", productId: "product-05", guidelineKey: "cafe-ex", market: "export", authorizedRegions: [{ kind: "country", code: "DE" }], validUntil: "2020-01-01", validatedByName: "Responsável fictício", validatedAt: "2019-12-01" })).data;
+  // Validada com vigência curta; depois vence (a validação não vale para sempre).
+  const draft = (await api("/api/offers", "POST", { code: "EAG-CAFE-001", productId: "product-05", guidelineKey: "cafe-ex", market: "export", authorizedRegions: [{ kind: "country", code: "DE" }], validUntil: "2026-12-31" })).data;
+  const expired = (await api(`/api/offers/${draft.id}/validate`, "POST", { confirm: true, responsibleName: "Responsável fictício", basis: "teste (fictício)" })).data;
+  assert.equal(offerMode(expired, "2026-11-17").mode, "offer_linked");
   const incomplete = (await api("/api/offers", "POST", { code: "EAG-MILHO-EX-001", productId: "product-03", guidelineKey: "milho-ex", market: "export" })).data;
-  assert.deepEqual(offerMode(expired, "2026-11-17").mode, "market_intelligence");
-  assert.match(offerMode(expired, "2026-11-17").reasons.join(" "), /vencida/);
+  assert.equal(offerMode(expired, "2027-01-02").mode, "market_intelligence");
+  assert.match(offerMode(expired, "2027-01-02").reasons.join(" "), /vencida/);
+  // Validar oferta incompleta é recusado (a validação não completa a oferta).
+  assert.equal((await api(`/api/offers/${incomplete.id}/validate`, "POST", { confirm: true, responsibleName: "X", basis: "Y" })).data.error.code, "offer_incomplete");
   assert.match(offerMode(incomplete).reasons.join(" "), /sem validação/);
   const co = (await api("/api/companies", "POST", { legalName: "Importadora Fictícia", countryCode: "DE", sourceLabel: "Teste (fictício)" })).data.id;
-  const a = (await api("/api/offer-assessments", "POST", { offerId: expired.id, companyId: co, facts: { unit: { role: "receiving", country: "DE" }, product: { status: "indication", source: "https://importadora-ficticia.example/" } } })).status;
+  const a = (await api("/api/offer-assessments", "POST", { offerId: expired.id, companyId: co, facts: { unit: { role: "receiving", country: "DE", source: "site (fictício)" }, product: { status: "indication", source: "https://importadora-ficticia.example/" } } })).status;
   assert.equal(a, 201);
-  const intel = (await api("/api/offer-assessments", "POST", { guidelineKey: "cafe-ex", companyId: co, facts: { unit: { role: "receiving", country: "DE" } } })).data;
+  const intel = (await api("/api/offer-assessments", "POST", { guidelineKey: "cafe-ex", companyId: co, facts: { unit: { role: "receiving", country: "DE", source: "site (fictício)" } } })).data;
   assert.equal(intel.mode, "market_intelligence");
   assert.equal(intel.guidelineFocus, "principal");
   assert.equal(intel.outcome, "investigating", "falta de informação não reprova");
@@ -245,7 +255,7 @@ test("ofertas: incompleta ou vencida mantém a inteligência de mercado; Irã ex
   assert.equal((await api("/api/guidelines/cafe-ex/report")).data.companies.length, 1);
 
   const ir = (await api("/api/companies", "POST", { legalName: "Grãos Fictícios Irã", countryCode: "IR", sourceLabel: "Teste (fictício)" })).data.id;
-  const iran = (await api("/api/offer-assessments", "POST", { guidelineKey: "milho-ex", companyId: ir, facts: { unit: { role: "receiving", country: "IR" }, product: { status: "confirmed", source: "https://graos-ficticios.example/", commodity: "corn" } } })).data;
+  const iran = (await api("/api/offer-assessments", "POST", { guidelineKey: "milho-ex", companyId: ir, facts: { unit: { role: "receiving", country: "IR", source: "site (fictício)" }, product: { status: "confirmed", source: "https://graos-ficticios.example/", commodity: "corn" } } })).data;
   assert.equal(iran.complianceHold, true);
   assert.equal(iran.recommendable, false);
   assert.match(iran.filters.regulation.reason, /compliance/);
