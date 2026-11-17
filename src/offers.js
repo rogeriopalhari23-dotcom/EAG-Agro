@@ -16,6 +16,8 @@ import { GUIDELINES, guidelineFor, guidelinesCatalog, prohibitedSource } from ".
 import { assessFit, fitReport, offerMode, UNITS, decisionPath, nextStep, FILTERS } from "./offer-fit.js";
 import { latestAuthoritySql } from "./contact-authority.js";
 import { FRANCHISE_WEIGHTS, FRANCHISE_LEVELS } from "./scoring.js";
+import { rolesByCompany } from "./company-roles.js";
+import { ROLE_LABEL, STATE_LABEL } from "./commercial-roles.js";
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const sha256 = async (text) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
@@ -25,6 +27,28 @@ const PROHIBITED_MSG = "B2Brazil não é usado como fonte de pesquisa (diretriz 
 export const guidelines = () => guidelinesCatalog();
 // Diretriz da franquia para produto e mercado do Compass (national → domestic; international → export).
 export const guidelineForProduct = (commodity, market) => GUIDELINES.find((g) => g.commodity === commodity && g.market === (market === "national" || market === "domestic" ? "domestic" : "export")) ?? null;
+
+// ---------- perfil de comprador da franquia na pesquisa ----------
+// Segmentos da rodada nacional pelo perfil da diretriz: o segmento existente (com regra de descoberta) é reaproveitado
+// pela chave; o que não tem regra entra só com rótulo e papel (a fonte que não filtra fica registrada como limitação).
+// Sem diretriz (ou aba não recebida), vale a configuração atual por commodity.
+export function guidedSegments(guideline, base = {}, presets = {}) {
+  const list = guideline?.buyerSegments?.filter((x) => x.key) ?? [];
+  if (!list.length) return { segments: base, guided: false, withoutRules: [] };
+  const segments = {}, withoutRules = [];
+  for (const x of list) {
+    const known = base[x.key] ?? presets[x.key];
+    segments[x.key] = known ? { ...known, ...(x.role !== "consumer_processor" ? { role: x.role } : {}) } : { label: x.label, ...(x.role !== "consumer_processor" ? { role: x.role } : {}) };
+    if (!segments[x.key].discovery) withoutRules.push(segments[x.key].label ?? x.label);
+  }
+  return { segments, guided: true, withoutRules };
+}
+// Papéis da diretriz para a busca internacional: grupo de consumo (processador) e/ou de comércio (atacado/importação).
+export function guidedRoles(guideline) {
+  const roles = new Set((guideline?.buyerSegments ?? []).map((x) => x.role));
+  if (!roles.size) return null;
+  return { consumer: roles.has("consumer_processor"), trade: ["importer", "trader", "distributor"].some((r) => roles.has(r)), roles: [...roles] };
+}
 
 // ---------- normalização da oferta (só o informado; nada é presumido) ----------
 function quantity(v, name) {
@@ -466,18 +490,35 @@ export async function jobFit(env, actor, job, at = now()) {
   const input = typeof job.input_json === "string" ? JSON.parse(job.input_json) : job.input ?? {};
   const { offer, guideline } = await jobOfferContext(env, actor.tenant_id, input);
   if (!offer && !guideline) return null;
-  const rows = (await s(env, `SELECT a.*,c.legal_name FROM offer_assessments a JOIN companies c ON c.id=a.company_id WHERE a.tenant_id=? AND a.job_id=?
-    AND a.rowid=(SELECT x.rowid FROM offer_assessments x WHERE x.tenant_id=a.tenant_id AND x.company_id=a.company_id AND x.offer_id IS a.offer_id AND x.guideline_key IS a.guideline_key ORDER BY x.rowid DESC LIMIT 1)
-    ORDER BY a.priority, a.assessed_at`, actor.tenant_id, job.id).all()).results;
+  // Empresas desta prospecção: as avaliadas no relatório (inclusive reaproveitadas sem mudança, que não regravam) e as
+  // avaliadas por uma pessoa na tela dela. Para cada uma, a última avaliação na versão guardada.
+  const summary = typeof job.summary_json === "string" ? JSON.parse(job.summary_json || "null") : job.summary ?? null;
+  const ids = new Set(summary?.offerFit?.companyIds ?? []);
+  for (const r of (await s(env, "SELECT DISTINCT company_id FROM offer_assessments WHERE tenant_id=? AND job_id=?", actor.tenant_id, job.id).all()).results) ids.add(r.company_id);
+  const list = [...ids].slice(0, 200);
+  const rows = [];
+  for (let k = 0; k < list.length; k += 80) {
+    const part = list.slice(k, k + 80);
+    rows.push(...(await s(env, `SELECT a.*,c.legal_name FROM offer_assessments a JOIN companies c ON c.id=a.company_id WHERE a.tenant_id=? AND a.company_id IN (${part.map(() => "?").join(",")})
+      AND a.offer_id IS ? AND a.guideline_key IS ?
+      AND a.rowid=(SELECT x.rowid FROM offer_assessments x WHERE x.tenant_id=a.tenant_id AND x.company_id=a.company_id AND x.offer_id IS a.offer_id AND x.guideline_key IS a.guideline_key ORDER BY x.rowid DESC LIMIT 1)`, actor.tenant_id, ...part, offer?.id ?? null, guideline?.key ?? null).all()).results);
+  }
+  rows.sort((x, y) => x.priority.localeCompare(y.priority) || x.assessed_at.localeCompare(y.assessed_at));
+  const commodity = offer?.terms.commodity ?? guideline?.commodity;
+  const rolesMap = rows.length ? await rolesByCompany(env, actor.tenant_id, rows.map((r) => r.company_id), commodity) : new Map();
+  const rolesOf = (id) => { const c = rolesMap.get(id); return c ? { unknown: !!c.unknown, list: (c.roles ?? []).map((x) => ({ role: x.role, label: ROLE_LABEL[x.role] ?? x.role, state: STATE_LABEL[x.state] ?? x.state })) } : { unknown: true, list: [] }; };
   const items = rows.map((r) => {
     const res = JSON.parse(r.result_json), f = JSON.parse(r.facts_json), cr = JSON.parse(r.criteria_json);
-    return { ...fitItem({ ...res, id: r.id, companyId: r.company_id, companyName: r.legal_name }), assessedAt: r.assessed_at, unit: f.unit ?? null, filtersDetail: res.filters, scoreDetail: res.score.components, exclusion: res.exclusion, criteria: cr, facts: { product: f.product ?? null, volume: f.volume ?? null, payment: f.payment ?? null, logistics: f.logistics ?? null, regulatory: f.regulatory ?? null }, decisionPath: res.decisionPath, missing: res.missing ?? [], modeAtAssessment: res.mode, modeReasons: res.modeReasons };
+    return { ...fitItem({ ...res, id: r.id, companyId: r.company_id, companyName: r.legal_name }), roles: rolesOf(r.company_id), assessedAt: r.assessed_at, unit: f.unit ?? null, filtersDetail: res.filters, scoreDetail: res.score.components, exclusion: res.exclusion, criteria: cr, facts: { product: f.product ?? null, volume: f.volume ?? null, payment: f.payment ?? null, logistics: f.logistics ?? null, regulatory: f.regulatory ?? null }, decisionPath: res.decisionPath, missing: res.missing ?? [], modeAtAssessment: res.mode, modeReasons: res.modeReasons };
   });
   return {
     offer: offer ? { id: offer.id, code: offer.code, version: offer.version, status: offerMode(offer, at), terms: offer.terms, validation: offer.validation, validUntil: offer.valid_until } : null,
     pinned: input.offer ?? null,
     mode: input.mode ?? (offer ? "offer_linked" : "market_intelligence"),
     guideline: summaryOf(guideline),
+    buyerSegments: guideline?.buyerSegments ?? [],
+    coverage: summary?.offerFit?.coverage ?? null,
+    unknownRole: summary?.offerFit?.unknownRole ?? null,
     items,
     note: "Prioridade e estágio são separados; contato encontrado não autoriza envio. A empresa incompatível com esta oferta continua no cadastro.",
   };

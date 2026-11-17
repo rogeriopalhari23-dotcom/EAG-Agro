@@ -30,6 +30,8 @@ import { importCandidates, assistedCandidate } from "./rodada/sources/import.js"
 import { renderReport } from "./rodada/report.js";
 import { operationRecord, describeOperation } from "./provenance.js";
 import { assertOriginalPage } from "./web-discovery.js";
+import { requesterDeps } from "./site-reader.js";
+import { roleStatements } from "./company-roles.js";
 
 // Fontes automáticas que o Worker consegue executar (o OSM sai pelo navegador; ver sources/osm.js).
 const WORKER_FETCHERS = { "br-cnpj-ws": (fetchImpl) => brCnpjWs({ fetchImpl }) };
@@ -106,6 +108,7 @@ async function municipalityOf(env, o) {
 async function resolvedConfig(env, tenant, raw) {
   const config = validated(raw);
   await productOfConfig(env, tenant, config);
+  raw = await offerOfConfig(env, tenant, raw, config);
   if (config.origin.country !== "BR" || typeof config.origin.lat === "number") {
     await originFor(env, config, { optional: true });
     return raw;
@@ -122,6 +125,22 @@ async function productOfConfig(env, tenant, config) {
   if (p.commodity !== config.commodity.code)
     fail(422, "product_mismatch", `O produto ${p.variant_name} é de outra commodity (${p.commodity}); a rodada é de ${config.commodity.label ?? config.commodity.code}.`);
   return p;
+}
+
+// Oferta da EAG na rodada (direta ou criada pela prospecção): referência conferida e guardada como versão exata (id,
+// código, versão, hash). Produto igual ao da rodada; com oferta validada, a origem precisa estar nos destinos
+// autorizados. Sem oferta, a rodada é inteligência de mercado pela diretriz do produto (quando existe).
+async function offerOfConfig(env, tenant, raw, config) {
+  const { loadOffer, checkSearchScope, guidelineForProduct } = await import("./offers.js");
+  const product = config.commodity.productId ? await productOfConfig(env, tenant, config) : null;
+  const guidelineKey = product ? guidelineForProduct(product.commodity, config.origin.country === "BR" ? "national" : "international")?.key ?? null : raw.guidelineKey ?? null;
+  if (!raw.offer?.id) return { ...raw, offer: null, mode: "market_intelligence", guidelineKey };
+  const o = await loadOffer(env, tenant, String(raw.offer.id));
+  if (!product || o.product_id !== product.id) fail(422, "offer_product_mismatch", "A oferta é de outro produto que o da rodada.");
+  if (raw.offer.version != null && Number(raw.offer.version) !== o.version) fail(422, "offer_version_mismatch", "A versão informada não corresponde à oferta.");
+  const origin = raw.origin ?? {};
+  const m = checkSearchScope(o, config.origin.country === "BR" ? "national" : "international", { region: origin.region, municipalityCode: origin.municipalityCode, iso2: config.origin.country });
+  return { ...raw, offer: { id: o.id, code: o.code, version: o.version, contentHash: o.content_hash, guidelineKey: o.guideline_key ?? null }, mode: m.mode, guidelineKey: o.guideline_key ?? guidelineKey };
 }
 
 function validated(raw) {
@@ -510,6 +529,19 @@ export async function registerFromRound(request, env, actor, rid, id, dispatch) 
   const decRows = (await s(env, "SELECT id,est_key,decision,decided_by,decided_at FROM round_decisions WHERE round_id=? AND superseded_at IS NULL", id).all()).results;
   const done = new Set((await s(env, "SELECT est_key FROM round_registrations WHERE round_id=? AND outcome IN ('created','already_exists')", id).all()).results.map((x) => x.est_key));
   const decByKey = new Map(decRows.map((d) => [d.est_key, d]));
+  const resultByKey = new Map(rows.map((x) => [x.key, x]));
+  // Papel comercial da empresa pela classificação da rodada (uso da commodity, comércio, revenda, importação), cada sinal
+  // com a fonte e a data dele, gravado na mesma taxonomia da busca internacional (src/commercial-roles.js). Atividade
+  // registrada fica como indício; nada disso comprova compra, capacidade para o lote ou autoridade de compra.
+  const ROLE_LEVEL = { commodityUse: "consumer_processor", import: "importer", trade: "trader", resale: "distributor" };
+  const roleSignalsOf = (key) => {
+    const a = resultByKey.get(key)?.assessment ?? {};
+    return Object.entries(ROLE_LEVEL).flatMap(([k, role]) => {
+      const l = a[k];
+      if (!l || l.status === "none") return [];
+      return (l.sources ?? []).map((e) => ({ role, state: l.status === "proved" ? "declared" : "indication", ...(e.negates ? { negates: true } : {}), commodity: rc.commodity.code, source: `rodada (${e.kind === "activity_code" ? "atividade registrada" : e.strength ?? "fonte"})`, url: e.url ?? null, date: e.date ?? null, quote: e.quote ?? null }));
+    });
+  };
   // Recusa e adiamento valem também no modo descoberta.
   const blockedByDecision = new Set(decRows.filter((d) => ["reject", "defer"].includes(d.decision)).map((d) => d.est_key));
   const run = { config: validated(r.config), results: rows.filter((x) => !blockedByDecision.has(x.key)) };
@@ -556,13 +588,28 @@ export async function registerFromRound(request, env, actor, rid, id, dispatch) 
     detail.trace = e.rastreio;
     detail.operation = op;
     await commit(env, [
+      ...(companyId && outcome !== "failed" ? roleStatements(env, actor.tenant_id, companyId, roleSignalsOf(e.chave), actor.id) : []),
       s(env, "INSERT INTO round_registrations(round_id,est_key,company_id,mode,decision_id,outcome,detail_json,registered_by,registered_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(round_id,est_key) DO UPDATE SET company_id=excluded.company_id,mode=excluded.mode,decision_id=excluded.decision_id,outcome=excluded.outcome,detail_json=excluded.detail_json,registered_by=excluded.registered_by,registered_at=excluded.registered_at",
         id, e.chave, companyId, mode, d?.id ?? null, outcome === "relation_added" ? "already_exists" : outcome, JSON.stringify(detail), actor.id, now()),
     ]);
     out.push({ key: e.chave, outcome, companyId, ...(outcome === "failed" ? { error: detail.error } : {}) });
   }
+  // Cadastro direto (fora da prospecção): avaliação com a oferta guardada na rodada, ou inteligência de mercado pela
+  // diretriz. Pela prospecção, quem avalia é o relatório dela (mesma versão), para não repetir o trabalho.
+  let fit = null;
+  if (!requesterDeps(request).requesters && (r.config.offer?.id || r.config.guidelineKey)) {
+    const { jobOfferContext, assessCompany } = await import("./offers.js");
+    const { offer, guideline } = await jobOfferContext(env, actor.tenant_id, r.config);
+    if (offer || guideline) {
+      fit = [];
+      for (const x of out.filter((y) => y.companyId && y.outcome !== "failed")) {
+        const a = await assessCompany(env, actor, rid, { offer, guideline, companyId: x.companyId });
+        fit.push({ companyId: x.companyId, outcome: a.outcome, priority: a.priority, stage: a.stage, nextStep: a.nextStep, unchanged: a.unchanged });
+      }
+    }
+  }
   await commit(env, [auditStatement(env, actor, rid, "round.registered", "discovery_round", id, { mode, basis: mode === "accept" ? "decision_accept" : "discovery_mode", operation: op, productId: p.id, created: out.filter((x) => x.outcome === "created").length, existing: out.filter((x) => x.outcome === "already_exists").length, relationAdded: out.filter((x) => x.outcome === "relation_added").length, failed: out.filter((x) => x.outcome === "failed").length })]);
-  return { mode, productId: p.id, items: out, remaining };
+  return { mode, productId: p.id, items: out, remaining, fit, offer: r.config.offer ?? null };
 }
 
 // Exportação: configuração, resultados, histórico completo de decisões e cadastros; relatório em markdown.

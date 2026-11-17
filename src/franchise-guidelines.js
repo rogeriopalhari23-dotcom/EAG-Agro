@@ -56,7 +56,8 @@ export const GUIDELINES = [
     minimum: { raw: "600 toneladas", quantity: qty(600, "t") },
   },
   {
-    key: "acucar-ex", tab: "02 Acucar EX", product: "Açúcar", market: "export", commodity: "sugar",
+    key: "acucar-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de açúcar em contêiner" }, { role: "distributor", label: "distribuidores e redes atacadistas" }, { role: "consumer_processor", label: "empacotadores e refinadores" }], tab: "02 Acucar EX", product: "Açúcar", market: "export", commodity: "sugar",
     // IC45/IC150 sob confirmação da oferta; VHP não é substituto.
     productIds: ["product-06", "product-07"], excludedProductIds: ["product-08"],
     detail: "received",
@@ -78,7 +79,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/agroenergia/acucar-comercio-exterior-brasileiro-anos-anteriores")],
   },
   {
-    key: "etanol-mi", tab: "03 Etanol MI", product: "Etanol carburante", market: "domestic", commodity: "ethanol",
+    key: "etanol-mi",
+    buyerSegments: [{ role: "distributor", key: "fuel_distributor", label: "distribuidoras e agentes regulados de combustíveis (habilitação ANP a verificar)" }], tab: "03 Etanol MI", product: "Etanol carburante", market: "domestic", commodity: "ethanol",
     productIds: ["product-09", "product-10"], detail: "received",
     summary: { minimum: "45.000 litros", where: "Polos de SP, BA, PE; eixos vizinhos do Nordeste e de MG" },
     presentation: "Etanol combustível (anidro/hidratado conforme disponibilidade e enquadramento).",
@@ -99,7 +101,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/anp/pt-br/acesso-a-informacao/perguntas-frequentes/agente-economico/produtor-biocom")],
   },
   {
-    key: "etanol-ex", tab: "04 Etanol EX", product: "Etanol carburante", market: "export", commodity: "ethanol",
+    key: "etanol-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de biocombustíveis e de combustíveis" }, { role: "distributor", label: "distribuidoras de combustíveis" }, { role: "trader", label: "traders de combustíveis" }, { role: "consumer_processor", label: "misturadores (blenders) e compradores industriais/energéticos" }], tab: "04 Etanol EX", product: "Etanol carburante", market: "export", commodity: "ethanol",
     productIds: ["product-09", "product-10"], detail: "received",
     summary: { minimum: "A consultar", where: "América Central/Caribe; norte da América do Sul; EUA; Europa; Ásia" },
     presentation: "Etanol combustível; tipo e especificação conforme contrato.",
@@ -118,7 +121,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/agroenergia/etanol-comercio-exterior-brasileiro")],
   },
   {
-    key: "oleo-soja-mi", tab: "05 Oleo Soja MI", product: "Óleo de soja", market: "domestic", commodity: "soy_oil",
+    key: "oleo-soja-mi",
+    buyerSegments: [{ role: "consumer_processor", key: "food_industry", label: "indústrias alimentícias e envase" }, { role: "distributor", key: "oil_wholesaler", label: "atacadistas e distribuidores de óleo" }], tab: "05 Oleo Soja MI", product: "Óleo de soja", market: "domestic", commodity: "soy_oil",
     productIds: ["product-19"], detail: "received",
     summary: { minimum: "136 m³ (136.000 litros)", where: "Norte/noroeste PR; oeste SP; leste/sul MS; oeste SC" },
     // Granel ou envasado conforme confirmação; a indicação PET (marca do fabricante, rótulo em 3 idiomas) é a da aba,
@@ -141,7 +145,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/portos-e-aeroportos/pt-br/assuntos/noticias/2026/08/de-norte-a-sul-os-caminhos-que-levam-a-producao-brasileira-ao-mundo")],
   },
   {
-    key: "oleo-soja-ex", tab: "06 Oleo Soja EX", product: "Óleo de soja", market: "export", commodity: "soy_oil",
+    key: "oleo-soja-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de óleos comestíveis e de alimentos embalados" }, { role: "distributor", label: "distribuidores, atacadistas e redes de varejo/atacado" }], tab: "06 Oleo Soja EX", product: "Óleo de soja", market: "export", commodity: "soy_oil",
     productIds: ["product-19"], detail: "received",
     summary: { minimum: "5 contêineres", where: "Cone Sul; países andinos; América Central; Caribe; África" },
     presentation: "Óleo de soja envasado em garrafas PET de 900 mL.",
@@ -164,7 +169,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/portos-e-aeroportos/pt-br/assuntos/noticias/2026/08/de-norte-a-sul-os-caminhos-que-levam-a-producao-brasileira-ao-mundo")],
   },
   {
-    key: "cafe-ex", tab: "07 Cafe EX", product: "Café verde", market: "export", commodity: "coffee",
+    key: "cafe-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de café verde" }, { role: "consumer_processor", label: "torrefadores" }, { role: "trader", label: "traders de café" }], tab: "07 Cafe EX", product: "Café verde", market: "export", commodity: "coffee",
     productIds: ["product-05"], detail: "received",
     summary: { minimum: "600 toneladas (MT)", where: "Europa; EUA/Canadá; Japão/Coreia; China/Taiwan; Oriente Médio" },
     // 83+ só para lotes especiais; variedades, classificações e peneiras como na aba.
@@ -187,7 +193,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.cecafe.com.br/publicacoes/noticias/brasil-exporta-38-5-mi-sacas-cafe-safra-25-26-20260715/")],
   },
   {
-    key: "alcool-mi", tab: "08 Alcool MI", product: "Álcool neutro e industrial", market: "domestic", commodity: "industrial_alcohol",
+    key: "alcool-mi",
+    buyerSegments: [{ role: "consumer_processor", key: "chemical_industry", label: "químicas, cosméticos, saneantes, farmacêuticas e alimentos" }, { role: "distributor", key: "chemical_distributor", label: "distribuidores industriais e químicos" }], tab: "08 Alcool MI", product: "Álcool neutro e industrial", market: "domestic", commodity: "industrial_alcohol",
     productIds: ["product-11", "product-12", "product-13"], detail: "received",
     summary: { minimum: "15.000 litros", where: "Interior SP; sul/Triângulo/centro MG; Grande SP; Vale do Paraíba" },
     presentation: "Álcool neutro/industrial; teor, grau alimentício/farmacêutico/industrial e desnaturação conforme oferta.",
@@ -208,7 +215,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/agricultura/pt-br/assuntos/politica-agricola/infraestrutura-e-logistica/infraestrutura-e-logistica")],
   },
   {
-    key: "alcool-ex", tab: "09 Alcool EX", product: "Álcool neutro e industrial", market: "export", commodity: "industrial_alcohol",
+    key: "alcool-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de insumos químicos e industriais" }, { role: "distributor", label: "distribuidores químicos" }, { role: "consumer_processor", label: "indústrias (químicas, cosméticos)" }, { role: "trader", label: "traders" }], tab: "09 Alcool EX", product: "Álcool neutro e industrial", market: "export", commodity: "industrial_alcohol",
     productIds: ["product-11", "product-12", "product-13"], detail: "received",
     summary: { minimum: "5 contêineres", where: "Mercosul; América do Sul; América Central; Caribe; Europa; África" },
     presentation: "Álcool neutro e industrial; acondicionamento e grau conforme oferta confirmada.",
@@ -229,7 +237,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/agroenergia/etanol-comercio-exterior-brasileiro")],
   },
   {
-    key: "soja-mi", tab: "10 Soja MI", product: "Soja em grãos", market: "domestic", commodity: "soy",
+    key: "soja-mi",
+    buyerSegments: [{ role: "consumer_processor", key: "crusher", label: "esmagadoras e indústrias de óleo/farelo" }, { role: "consumer_processor", key: "feed_mill", label: "fábricas de ração" }, { role: "consumer_processor", key: "cooperative", label: "cooperativas e indústrias de alimentação animal" }], tab: "10 Soja MI", product: "Soja em grãos", market: "domestic", commodity: "soy",
     productIds: ["product-01", "product-02"], detail: "received",
     summary: { minimum: "15.500 sacas de 60 kg (930 toneladas)", where: "Polos locais de MT, MS, GO e RS; Triângulo MG; oeste PR/SC" },
     presentation: "Soja em grãos; qualidade e classificação conforme lote.",
@@ -258,7 +267,8 @@ export const GUIDELINES = [
     minimum: { raw: "1.000 toneladas (MT)", quantity: qty(1000, "t") },
   },
   {
-    key: "milho-mi", tab: "12 Milho MI", product: "Milho em grãos", market: "domestic", commodity: "corn",
+    key: "milho-mi",
+    buyerSegments: [{ role: "consumer_processor", key: "feed_mill", label: "fábricas de ração" }, { role: "consumer_processor", key: "cooperative_feed", label: "cooperativas com fabricação própria" }, { role: "consumer_processor", key: "poultry_swine_integration", label: "integração de aves e suínos (proteína animal)" }, { role: "consumer_processor", key: "feedlot", label: "confinamentos" }, { role: "consumer_processor", key: "ethanol", label: "usinas de etanol de milho" }], tab: "12 Milho MI", product: "Milho em grãos", market: "domestic", commodity: "corn",
     productIds: ["product-03", "product-04"], detail: "received",
     summary: { minimum: "15.500 sacas de 60 kg (930 toneladas)", where: "Polos locais de MT, MS, GO e RS; oeste SC/PR; Triângulo MG" },
     presentation: "Milho em grãos; safra, umidade, qualidade e classe conforme lote.",
@@ -280,7 +290,8 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/conab/pt-br/assuntos/noticias/fretes-agricolas-recuam-nas-principais-pracas-produtoras-de-graos-mas-mantem-tendencia-de-alta-no-comparativo-anual")],
   },
   {
-    key: "milho-ex", tab: "13 Milho EX", product: "Milho em grãos", market: "export", commodity: "corn",
+    key: "milho-ex",
+    buyerSegments: [{ role: "importer", label: "importadores de cereais e de grãos para ração" }, { role: "trader", label: "tradings com estrutura para volume consolidado" }, { role: "consumer_processor", label: "fábricas de ração" }], tab: "13 Milho EX", product: "Milho em grãos", market: "export", commodity: "corn",
     productIds: ["product-03", "product-04"], detail: "received",
     summary: { minimum: "1.000 toneladas (MT)", where: "Egito/África do Norte; Oriente Médio; Ásia; Europa" },
     presentation: "Milho em grãos; classificação e exigências fitossanitárias conforme país.",
@@ -306,6 +317,11 @@ export const GUIDELINES = [
     sources: [ref("https://www.gov.br/conab/pt-br/atuacao/logistica/anuario-agrologistico/anuario-agrologistico-2026")],
   },
 ];
+
+// buyerSegments: perfil de comprador da aba traduzido para os papéis do Compass (src/commercial-roles.js) e, no mercado
+// interno, para os segmentos das rodadas (src/rodada/segments.js, pela chave). Segmento sem regra de descoberta numa
+// fonte fica registrado como limitação daquela fonte (só arquivo e pesquisa assistida). As abas não recebidas não têm.
+// Papel não comprova capacidade para o lote mínimo, demanda atual nem autoridade de compra.
 
 // Países citados nas diretrizes que exigem decisão de compliance antes de qualquer operação. O Compass não tem lista
 // de países liberados; a presença na planilha não remove bloqueio nem libera operação (triagem de sanções continua).

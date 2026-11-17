@@ -35,7 +35,9 @@ import { existingCompatible, addRelationsToInvestigate } from "../compatibility.
 import { destinationsFor, productsOf } from "../destinations.js";
 import { availabilityFor, byCountry, recordAssessment, reassessRoute as reassessPair, EXPLORER_ID } from "../availability.js";
 import { catchUpStatus } from "../importers.js";
-import { loadOffer, checkSearchScope, guidelineForProduct, assessJobCompanies, jobFit } from "../offers.js";
+import { loadOffer, checkSearchScope, guidelineForProduct, assessJobCompanies, jobFit, guidedSegments, guidedRoles } from "../offers.js";
+import { guidelineFor } from "../franchise-guidelines.js";
+import { rolesByCompany } from "../company-roles.js";
 const ADMIN_ROLES = new Set(["admin"]);
 // Produto com o nome da commodity da lista única do catálogo.
 const productL = async (env, tenant, id) => {
@@ -281,13 +283,29 @@ export async function createJob(request, env, actor, rid, deps = {}) {
 // Avaliação das empresas da prospecção pela oferta guardada nela (src/offers.js). Resumo para o relatório; o detalhe é
 // lido na hora (GET da prospecção), com a situação atual da oferta.
 async function offerFitStep(ctx, list) {
+  // Reexecução da mesma área com a mesma oferta: as empresas avaliadas antes (inclusive as reaproveitadas, que já têm
+  // relação com o produto e não voltam pela etapa de cadastradas) continuam na avaliação desta prospecção. Só leitura.
+  const same = (await s(ctx.env, "SELECT input_json,summary_json FROM prospect_jobs WHERE tenant_id=? AND market=? AND id<>? AND status='done' ORDER BY created_at DESC LIMIT 20", ctx.job.tenant_id, ctx.job.market, ctx.job.id).all()).results;
+  for (const r of same) {
+    const x = parse(r.input_json, {});
+    if (x.productId !== ctx.input.productId || JSON.stringify(x.location) !== JSON.stringify(ctx.input.location) || JSON.stringify(x.radius ?? null) !== JSON.stringify(ctx.input.radius ?? null) || (x.offer?.id ?? null) !== (ctx.input.offer?.id ?? null)) continue;
+    for (const id of parse(r.summary_json, {})?.offerFit?.companyIds ?? []) list.push({ companyId: id });
+  }
   const seen = new Set();
   const companies = list.filter((x) => x.companyId && !seen.has(x.companyId) && seen.add(x.companyId));
   if (!companies.length || (!ctx.input.offer && !ctx.input.guidelineKey)) return null;
   const r = await assessJobCompanies(ctx.env, ctx.actor, `job:${ctx.job.id}`, ctx.job, companies, ctx.now());
   if (!r) return null;
   const count = (f) => r.items.filter(f).length;
-  const out = { mode: r.mode, offer: r.offer, guidelineKey: r.guidelineKey, assessed: r.items.length, written: r.written, recommendable: count((x) => x.recommendable), incompatible: count((x) => x.outcome === "incompatible"), investigating: count((x) => x.outcome === "investigating"), priority: { A: count((x) => x.priority === "A"), B: count((x) => x.priority === "B"), C: count((x) => x.priority === "C") }, assessedAt: r.assessedAt };
+  // Cobertura por papel do perfil de comprador (classificação existente; cada papel com fundamento próprio). Torrefação
+  // não cobre importador; papel desconhecido fica pendente.
+  const g = guidelineFor(r.guidelineKey ?? "");
+  const want = [...new Set((g?.buyerSegments ?? []).map((x) => x.role))];
+  const rolesMap = want.length ? await rolesByCompany(ctx.env, ctx.job.tenant_id, companies.map((x) => x.companyId), ctx.input.commodity) : new Map();
+  const counted = (c, role) => (c?.roles ?? []).some((x) => x.role === role && x.state !== "conflict");
+  const coverage = want.map((role) => ({ role, labels: g.buyerSegments.filter((x) => x.role === role).map((x) => x.label), companies: companies.filter((x) => counted(rolesMap.get(x.companyId), role)).length }));
+  const unknownRole = companies.filter((x) => rolesMap.get(x.companyId)?.unknown).length;
+  const out = { mode: r.mode, offer: r.offer, guidelineKey: r.guidelineKey, companyIds: companies.map((x) => x.companyId), coverage, unknownRole, assessed: r.items.length, written: r.written, recommendable: count((x) => x.recommendable), incompatible: count((x) => x.outcome === "incompatible"), investigating: count((x) => x.outcome === "investigating"), priority: { A: count((x) => x.priority === "A"), B: count((x) => x.priority === "B"), C: count((x) => x.priority === "C") }, assessedAt: r.assessedAt };
   ctx.log("report", "ok", `${r.mode === "offer_linked" ? `Compatibilidade com a oferta ${r.offer.code} v${r.offer.version}` : "Inteligência de mercado (sem oferta validada)"}: ${out.assessed} empresa(s) avaliada(s), ${out.recommendable} recomendável(is), ${out.incompatible} incompatível(is) com a oferta (mantidas no cadastro), ${out.investigating} em investigação; prioridade A ${out.priority.A}, B ${out.priority.B}, C ${out.priority.C}. ${out.written} avaliação(ões) gravada(s); nenhuma consulta externa.`);
   return out;
 }
@@ -764,7 +782,13 @@ const NATIONAL = {
     const radiusKm = input.radius.value * (input.radius.unit === "mi" ? 1.609344 : 1);
     if (radiusKm > policy.policy.maxRadiusKm) return { decision: { kind: "scope", message: `Raio de ${Math.round(radiusKm)} km acima do limite da política (${policy.policy.maxRadiusKm} km): mudança material de escopo, exige decisão.` } };
     const p = await productL(ctx.env, ctx.job.tenant_id, input.productId);
-    const segments = profile.segmentsByCommodity?.[p.commodity] ?? SEGMENT_PRESETS[p.commodity] ?? {};
+    // Perfil de comprador da diretriz da franquia (quando a aba existe) escolhe os segmentos antes das consultas.
+    const guide = guidedSegments(guidelineFor(input.guidelineKey ?? ""), profile.segmentsByCommodity?.[p.commodity] ?? SEGMENT_PRESETS[p.commodity] ?? {}, SEGMENT_PRESETS[p.commodity] ?? {});
+    const segments = guide.segments;
+    if (guide.guided && !state.buyerProfileLogged) {
+      state.buyerProfileLogged = true;
+      ctx.log("plan", "ok", `Segmentos pelo perfil de comprador da diretriz ${input.guidelineKey}: ${Object.values(segments).map((x) => x.label).join("; ")}.${guide.withoutRules.length ? ` Sem regra de descoberta nas fontes automáticas (só arquivo ou pesquisa assistida): ${guide.withoutRules.join("; ")}.` : ""}`);
+    }
     const allowed = profile.sources?.national ?? [];
     // Fontes aplicáveis aos segmentos desta commodity (src/sources-applicable.js); o perfil pode só restringir.
     const applicable = nationalSources(segments);
@@ -1328,9 +1352,22 @@ const INTERNATIONAL = {
       return { outcome: "pending" };
     }
     let waiting = false;
+    // Papéis do perfil de comprador da diretriz: sem consumidor/processador no perfil, o grupo de consumo não é pedido;
+    // com papel de comércio e fonte que não separa atacado/importação, a limitação fica registrada (nada é consultado a mais).
+    const want = guidedRoles(guidelineFor(ctx.input.guidelineKey ?? ""));
     for (const src of available) {
       const st = (state.sourceRuns[src.key] ??= { tries: 0 });
       if (st.done) continue;
+      if (want && !want.consumer) {
+        st.done = true;
+        st.skipped = "perfil da diretriz sem consumidor/processador";
+        if (TRADER_REGISTRIES.has(src.key) && (d.data.proposal?.traders?.nace ?? []).length) {
+          const t = await ctx.call(`/api/foreign-searches/${state.searchId}/discover`, "POST", { source: src.key, role: "trader" });
+          st.traders = ok(t) ? { done: true, found: t.data.found ?? 0 } : { done: true, failed: errText(t) };
+          ctx.log("discover", ok(t) ? "ok" : "pending", ok(t) ? `${src.label ?? src.key} (atacado/importação, pelo perfil da diretriz): ${t.data.found ?? 0} empresa(s) (indício, não prova de compra).` : `${src.label ?? src.key} (atacado): ${errText(t)}.`);
+        } else ctx.log("discover", "pending", `${src.label ?? src.key}: a diretriz pede importadores/distribuidores e esta fonte não separa esse papel; não consultada para não trazer só consumidores (limitação da fonte).`);
+        continue;
+      }
       st.tries++;
       const r = await ctx.call(`/api/foreign-searches/${state.searchId}/discover`, "POST", { source: src.key, role: "processor" });
       if (ok(r)) {
@@ -1339,7 +1376,11 @@ const INTERNATIONAL = {
         ctx.log("discover", "ok", `${src.label ?? src.key}: ${r.data.found ?? 0} empresa(s) encontrada(s) (indício, não prova de compra nem de importação).`);
         // Registro oficial com atividade de atacado para a commodity (NACE do mapa): o grupo de comércio também é pedido,
         // para importadores e atacadistas não ficarem de fora por não serem consumidores (2026-10-27). Mesma fonte gratuita.
-        if (TRADER_REGISTRIES.has(src.key) && (d.data.proposal?.traders?.nace ?? []).length && !st.traders?.done) {
+        if (want?.trade && !TRADER_REGISTRIES.has(src.key) && !st.tradeNote) {
+          st.tradeNote = true;
+          ctx.log("discover", "pending", `${src.label ?? src.key}: não separa importadores/distribuidores pedidos pela diretriz; o papel de comércio fica pendente nesta fonte (as candidatas são avaliadas pelas evidências que tiverem).`);
+        }
+        if ((!want || want.trade) && TRADER_REGISTRIES.has(src.key) && (d.data.proposal?.traders?.nace ?? []).length && !st.traders?.done) {
           const t = await ctx.call(`/api/foreign-searches/${state.searchId}/discover`, "POST", { source: src.key, role: "trader" });
           st.traders = ok(t) ? { done: true, found: t.data.found ?? 0 } : { done: true, failed: errText(t) };
           ctx.log("discover", ok(t) ? "ok" : "pending", ok(t) ? `${src.label ?? src.key} (atacado da commodity): ${t.data.found ?? 0} empresa(s) encontrada(s) (indício de comércio, não prova de compra nem de importação).` : `${src.label ?? src.key} (atacado da commodity): ${errText(t)}.`);

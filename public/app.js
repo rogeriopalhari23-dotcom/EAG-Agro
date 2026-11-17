@@ -5279,6 +5279,8 @@ async function showRound(id) {
   const pf = r.preflight;
   node.dataset.step = "0";
   state.ctxRound = { id, name: r.name };
+  // Oferta guardada na rodada (versão exata) ou inteligência de mercado.
+  if (r.config.offer || r.config.mode) node.append(el("p", {}, tag(...OFFER_MODE[r.config.mode === "offer_linked" ? "offer_linked" : "market_intelligence"]), " ", r.config.offer ? text("strong", `Oferta ${r.config.offer.code} v${r.config.offer.version}`) : text("span", "Sem oferta validada: resultados são inteligência de mercado.", "muted"), r.config.guidelineKey ? text("small", ` · diretriz da franquia ${r.config.guidelineKey}`) : null));
   // 1. Limitações antes da execução, em linguagem de uso; o texto técnico completo fica na expansão.
   const lvlN = (l) => pf.items.filter((x) => x.level === l).length;
   const notCovered = pf.items.filter((x) => x.level !== "supported");
@@ -6132,7 +6134,10 @@ function jobFitPanel(j) {
     o ? el("p", {}, tag(...OFFER_MODE[o.status.mode]), " ", text("strong", `Oferta ${o.code} v${o.version}`), o.status.reasons?.length ? text("span", ` — situação hoje: ${o.status.reasons.join("; ")}.`, "muted") : null)
       : el("p", {}, tag(...OFFER_MODE.market_intelligence), text("span", " Sem oferta validada nesta prospecção: resultados são inteligência de mercado.", "muted")),
     j.input?.modeReasons?.length ? text("p", `Na criação: ${j.input.modeReasons.join("; ")}.`, "form-hint") : null,
-    text("p", f.note, "muted"));
+    text("p", f.note, "muted"),
+    f.coverage?.length ? el("div", { class: "fit-coverage" }, text("p", "Cobertura do perfil de comprador da diretriz (cada papel com fundamento próprio; atividade não comprova capacidade, demanda nem autoridade de compra):", "form-hint"),
+      el("ul", { class: "coverage-list" }, ...f.coverage.map((c) => el("li", {}, tag(c.companies ? `${c.companies} empresa(s)` : "nenhuma", c.companies ? "ok" : "warn"), text("span", c.labels.join("; ")))),
+        f.unknownRole ? el("li", {}, tag(`${f.unknownRole} pendente(s)`, "warn"), text("span", "papel desconhecido: sem fundamento para nenhum papel")) : null)) : null);
   if (!f.items.length) return (box.append(text("p", "Nenhuma empresa avaliada ainda (a avaliação acontece no relatório da prospecção).", "empty")), box);
   box.append(el("div", { class: "table-wrap" }, el("table", { class: "trade fit-table" },
     el("thead", {}, el("tr", {}, ...["Empresa", "Unidade", "Compatibilidade", "Prioridade", "Estágio", "Próximo passo"].map((c) => el("th", { scope: "col" }, c)))),
@@ -6144,6 +6149,7 @@ function jobFitPanel(j) {
 }
 function fitDetail(j, x) {
   const d = el("div", { class: "fit-detail" });
+  d.append(text("p", x.roles?.list?.length ? `Papéis: ${x.roles.list.map((r) => `${r.label} (${r.state})`).join("; ")}.` : "Papel comercial desconhecido: pendente.", "muted"));
   d.append(text("h3", "Filtros"), el("ul", { class: "coverage-list" }, ...Object.entries(x.filtersDetail).map(([k, v]) => el("li", {}, tag(...FIT_STATE[v.state]), text("span", FIT_FILTER[k]), text("small", v.reason)))));
   if (x.exclusion) d.append(text("p", x.exclusion, "error"));
   const src = (k) => x.criteria?.[k]?.source;
@@ -6153,7 +6159,8 @@ function fitDetail(j, x) {
   d.append(text("p", `Prioridade ${x.priority}: ${x.priorityReason}. Acesso: ${x.access}. Contato encontrado não autoriza envio.`));
   const roles = Object.entries(x.decisionPath ?? {}).map(([k, v]) => `${FIT_ROLE[k]}: ${v.state === "identified" ? "identificado" : v.state === "title_only" ? "só cargo (não confirma)" : "desconhecido"}`);
   if (roles.length) d.append(text("p", `Caminho de decisão — ${roles.join("; ")}.`, "muted"));
-  if (x.missing?.length) d.append(text("p", `Qualificação comercial a confirmar: ${x.missing.join(", ")}.`, "muted"));
+  const QUAL = { need: "necessidade", specification: "especificação", volume: "volume", destination: "destino", commercialConditions: "condições comerciais", interest: "interesse em avaliar a oferta" };
+  if (x.missing?.length) d.append(text("p", `Qualificação comercial a confirmar: ${x.missing.map((k) => QUAL[k] ?? k).join(", ")}.`, "muted"));
   d.append(text("small", `Avaliada em ${fmtDate(x.assessedAt)}${x.modeAtAssessment === "offer_linked" ? "" : " como inteligência de mercado"}.`));
   if (writable()) {
     if (x.unit?.unitId && x.unit.role !== "receiving")

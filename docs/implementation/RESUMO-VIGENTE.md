@@ -48,11 +48,12 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 - ofertas versionadas e imutáveis; validação é ação própria de gestor ou Administrador (usuário, papel e data gravados; migração local 0059), nunca o nome digitado no cadastro;
 - no fluxo: a prospecção (Radar Nacional e Internacional) escolhe oferta e versão, confere o destino autorizado antes de qualquer consulta externa e guarda a versão na prospecção e na rodada; o relatório avalia cada empresa (filtros, prioridade, estágio, próximo passo) sem consulta externa e sem gravação repetida; leitura de site tardia reavalia com a mesma versão; sem oferta validada é inteligência de mercado;
 - ponto e produto confirmado só com evidência válida da própria empresa e da commodity; URL sozinha é indício;
+- perfil de comprador da diretriz orienta a pesquisa: segmentos da rodada nacional pela chave (sem regra numa fonte = limitação registrada), grupos consumo/comércio da busca internacional pelos papéis, cobertura por papel na avaliação (papel gravado também pelas rodadas nacionais); Rodadas diretas conferem e guardam a versão da oferta e avaliam no cadastro direto;
 - seis filtros (compatível, incompatível ou não confirmado), pontuação da franquia com mínimo e máximo, prioridade A/B/C pelo texto do documento, estágio separado, quatro níveis de acesso e quatro funções de decisão;
 - B2Brazil recusado como fonte nova; Irã registrado como veio, com decisão de compliance exigida;
 - telas: seletor de oferta e versão com resumo, faltas e polos da diretriz (atalho para estado e cidade), cadastro e validação de ofertas, compatibilidade na prospecção (com fundamentos, fontes, unidade de recebimento e informação confirmada) e na ficha da empresa; conferidas no navegador em computador e em 390 px.
 
-**Verificação:** suíte completa `npm run check` com 753 + 2 + 62, sem falhas (17/11, oferta no fluxo da prospecção).
+**Verificação:** suíte completa `npm run check` com 755 + 2 + 62, sem falhas (17/11, perfil de comprador na pesquisa e fluxo ponta a ponta); roteiro de tela `tests/ui-ofertas.mjs` (opcional) aprovado no computador e em 390 px.
 
 ## Ainda não verificado no Worker
 
@@ -101,7 +102,7 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 **Abertos:**
 - **Diretrizes da franquia, dados comerciais da EAG:** abas 01 Açúcar MI e 11 Soja EX; ofertas reais (código, fornecedor, região autorizada, pagamento aprovado, crédito, Incoterms, documentos, vigência e responsável); definição de "sobre rodas"; lote mínimo do etanol para exportação; litros do álcool para exportação; lista nominal de compradores excluídos; decisão de compliance sobre o Irã.
-- **Diretrizes no fluxo:** a pesquisa automática em segundo plano (exploração) não escolhe oferta: roda como inteligência de mercado. Segmentos da busca seguem o perfil por commodity; os perfis de comprador da diretriz aparecem como orientação, sem filtrar automaticamente.
+- **Diretrizes no fluxo:** a pesquisa automática em segundo plano (exploração) não escolhe oferta: roda como inteligência de mercado, identificada. Segmentos sem regra de descoberta (ex.: distribuidoras de combustíveis, indústria alimentícia) dependem de arquivo ou pesquisa assistida. A tela de criação direta de Rodada não tem seletor de oferta (a oferta entra pela prospecção ou pela configuração).
 - **Leitura de sites:** conciliação recebida depois do encerramento de 7 dias exige nova execução.
 - **Lote internacional de pessoas:** ainda não acompanha uma leitura pendente pedida por outro fluxo.
 - **Exclusão sem vínculo verificável:** contato cadastrado à mão cuja sugestão só tem e-mail genérico, de outro domínio ou nenhum: a sugestão não é identificada pelo endereço nem pelo nome e continua até exclusão por vínculo explícito ou revisão.

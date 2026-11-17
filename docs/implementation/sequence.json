@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-11-17T17:30:03.683Z",
+  "updatedAt": "2026-11-17T17:54:37.052Z",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -1044,9 +1044,9 @@
         "src/prospect/engine.js"
       ],
       "acceptance": "13 perfis com mínimos, unidades, regiões e focos copiados; abas ausentes pendentes; oferta versionada e validada pela EAG; seis filtros sem reprovar desconhecido; pontuação, prioridade, estágio e acesso separados; nada libera contato.",
-      "validation": "tests/diretrizes-ofertas.test.mjs; tests/diretrizes-fluxo.test.mjs; npm run check; conferência das telas na prévia local (computador e 390 px)",
+      "validation": "tests/diretrizes-ofertas.test.mjs; tests/diretrizes-fluxo.test.mjs; tests/diretrizes-ponta-a-ponta.test.mjs; npm run check; tests/ui-ofertas.mjs (opcional, Playwright)",
       "evidence": "docs/implementation/EVIDENCIAS.md",
-      "blockedBy": "Dados comerciais da EAG (externos ao código): abas 01 Açúcar MI e 11 Soja EX, ofertas reais validadas, definição de \"sobre rodas\", mínimo do etanol para exportação, litros do álcool para exportação, exclusões nominais e decisão de compliance sobre o Irã. Exploração automática em segundo plano segue como inteligência de mercado.",
+      "blockedBy": "Dados comerciais da EAG (externos ao código): abas 01 Açúcar MI e 11 Soja EX, ofertas reais validadas, definição de \"sobre rodas\", mínimo do etanol para exportação, litros do álcool para exportação, exclusões nominais e decisão de compliance sobre o Irã.",
       "verification": [
         {
           "commit": "(este commit)",
@@ -1070,6 +1070,20 @@
             "tests/diretrizes-fluxo.test.mjs: 3/3",
             "tests/diretrizes-ofertas.test.mjs: 10/10",
             "npm run check: 753/753, workerd + D1 2/2, ponte 62/62, saída 0"
+          ],
+          "result": "sem falhas",
+          "pending": [
+            "migrações 0058 e 0059 só locais"
+          ]
+        },
+        {
+          "commit": "(este commit)",
+          "executedAt": "2026-11-17",
+          "environment": "árvore local, Node 24.15.0, D1/SQLite locais, mundo simulado e SMTP simulado; Edge headless pelo Playwright de QA (1366 e 390 px)",
+          "tests": [
+            "tests/diretrizes-ponta-a-ponta.test.mjs: 2/2",
+            "tests/ui-ofertas.mjs: aprovado (computador e 390 px)",
+            "npm run check: 755/755, workerd + D1 2/2, ponte 62/62, saída 0"
           ],
           "result": "sem falhas",
           "pending": [

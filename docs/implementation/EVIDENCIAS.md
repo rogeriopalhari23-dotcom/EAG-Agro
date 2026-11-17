@@ -4624,3 +4624,13 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Testes:** `tests/diretrizes-fluxo.test.mjs` (3) e `tests/diretrizes-ofertas.test.mjs` (10). Medido: destino não autorizado recusado sem consulta externa; mesma quantidade de consultas externas com e sem oferta; relatório refeito sem nova gravação nem auditoria.
 - **Suíte:** `npm run check` com 753 + 2 + 62, sem falhas.
 - Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.
+
+## 2026-11-17 — Perfil de comprador na pesquisa, Rodadas e fluxo ponta a ponta (só local)
+
+- **Perfil de comprador:** `buyerSegments` nas 11 abas recebidas (papéis do Compass e, no interno, chaves de segmento). Nacional: segmentos da rodada pelo perfil, com limitação registrada para segmento sem regra; internacional: grupo de consumo só se o perfil o pede, limitação registrada quando a fonte não separa atacado/importação; cobertura por papel na avaliação. Rodadas nacionais passam a gravar o papel comercial (uso, comércio, revenda, importação) com fonte e data.
+- **Pontos de entrada:** prospecção nacional e internacional (oferta e versão guardadas); Rodada direta (referência conferida — produto, versão, destino — e avaliação no cadastro direto); exploração em segundo plano sem oferta = inteligência de mercado.
+- **Correções achadas:** tela da reexecução vazia quando as avaliações não mudavam (a lista usava só o `job_id`); empresa reaproveitada fora da reexecução da mesma área.
+- **Ponta a ponta** (`tests/diretrizes-ponta-a-ponta.test.mjs`, `tests/ui-ofertas.mjs`): mapa → site → Receita → cadastro → unidade → avaliação na versão, sem avaliação gravada à mão. Resultado: fábricas de ração "em investigação" (B), uma incompatível por exclusão nominal da oferta (C, mantida no cadastro), uma reaproveitada só pela atividade com evidência de produto insuficiente (C, pendente).
+- **Esforço medido (mesma área e oferta):** coleta externa na 1ª execução: mapa 1, site 21, Receita 3; na reexecução: mapa 1, site 15, Receita 0 (cache). As leituras de site da reexecução são da conciliação já existente, não da avaliação. Gravações de avaliação: 4 na 1ª (uma por empresa, com auditoria); 0 na reexecução e 0 ao refazer o relatório (conteúdo igual). Necessárias e esperadas: 1 linha + auditoria por versão de oferta, 1 + auditoria por validação, 1 + auditoria por avaliação nova ou alterada (inclusive cada registro feito por uma pessoa). A avaliação não faz consulta externa (mesma coleta com e sem oferta).
+- **Suíte:** `npm run check` com 755 + 2 + 62, sem falhas.
+- Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.
