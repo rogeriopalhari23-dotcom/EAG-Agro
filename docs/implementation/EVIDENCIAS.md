@@ -4606,3 +4606,12 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Contraprova:** as regressões falham no código de `823262c` pelo comportamento.
 - **Suíte:** `npm run check` com 739 + 2 + 62, sem falhas.
 - O pacote `823262c` antecede estas correções. Nenhum ZIP, publicação, produção, migração, ponte instalada, Brave, gasto, contato ou SMTP real.
+
+## 2026-11-17 — Diretrizes da franquia, ofertas e avaliação por oferta (só local)
+
+- **Material lido:** planilha `EAG_Agro_Diretrizes_Prospecao_2026 .xlsm` (GUIA de 12/11/2026 e 11 abas; sem macros no arquivo) e `PROMPT PESQUISA DE COMPRADORES - FRANQUEADOS EAG R01.pdf` (24 p.). Abas 01 Açúcar MI e 11 Soja EX não vieram.
+- **Reaproveitado:** catálogo de produtos, cadastro de países e do IBGE, `company_units` (unidade de recebimento), canais publicados e verificações de autoridade (nível de acesso), formato mínimo/máximo do potencial, auditoria, classificação de resultados da busca.
+- **Novo:** `src/franchise-guidelines.js`, `src/offer-fit.js`, `src/offers.js`, migração 0058 (`commercial_offers`, `offer_assessments`, imutáveis), `calculateFranchisePotential` em `src/scoring.js`, B2Brazil como fonte proibida.
+- **Testes:** `tests/diretrizes-ofertas.test.mjs` (10): perfis e abas pendentes, países e municípios contra os cadastros, condições sem propagação, unidades e equivalência só do óleo, filtros com desconhecido pendente, matriz × unidade, duas ofertas do milho com regiões e pagamentos diferentes, versão nova sem perda do histórico, oferta vencida ou incompleta como inteligência, pontuação alta sem liberação, Irã, B2Brazil.
+- **Suíte:** `npm run check` com 750 + 2 + 62, sem falhas.
+- Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.

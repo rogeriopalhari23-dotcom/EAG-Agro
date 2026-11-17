@@ -41,9 +41,12 @@ export async function braveWebSearch({ q, country, searchLang, count = 10 }, { a
 
 // Classificação determinística do domínio do resultado (sem visitar a página).
 const DIRECTORY = /(^|\.)(europages\.[a-z.]+|kompass\.com|alibaba\.com|made-in-china\.com|tradekey\.com|go4worldbusiness\.com|volza\.com|importgenius\.com|panjiva\.com|zauba\.com|dnb\.com|opencorporates\.com|empresite\.eleconomista\.es|lieferanten\.de|fornitori\.it|proveedores\.com|datasur\.com|veritradecorp\.com|contactout\.com|atoka\.io|tradewheel\.com|exporthub\.com|ec21\.com|agriexpo\.online|mfrural\.com\.br|usetorg\.com|ensun\.io|yellowpages\.[a-z.]+|paginasamarillas\.[a-z.]+|gelbeseiten\.de|wlw\.de|cylex\.[a-z.]+|indiamart\.com|exportgenius\.in|tridge\.com|thomasnet\.com|zoominfo\.com|crunchbase\.com|rocketreach\.co|apollo\.io|bloomberg\.com|emis\.com|econodata\.com\.br|casadosdados\.com\.br|cnpj\.biz|solutudo\.com\.br)$/;
+const PROHIBITED = /(^|\.)b2brazil\.com(\.br)?$/;
 const SOCIAL = /(^|\.)(linkedin\.com|facebook\.com|instagram\.com|x\.com|twitter\.com|youtube\.com|tiktok\.com|xing\.com)$/;
 const REFERENCE = /(^|\.)(wikipedia\.org|statista\.com|reddit\.com|quora\.com|medium\.com|prezi\.com|oec\.world|amazon\.[a-z.]+|gov\.[a-z.]+|europa\.eu|fao\.org|usda\.gov|ico\.org|gain\.fas\.usda\.gov)$/;
 export function classifyResult(r) {
+  // Fonte proibida pela franquia (B2Brazil): nunca vira empresa nem página original; o histórico já gravado continua.
+  if (PROHIBITED.test(r.host)) return "prohibited";
   if (/(^|\.)linkedin\.com$/.test(r.host) && /\/in\//.test(r.url)) return "linkedin_profile";
   if (/(^|\.)linkedin\.com$/.test(r.host) && /\/company\//.test(r.url)) return "linkedin_company";
   if (SOCIAL.test(r.host)) return "social";

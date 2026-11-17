@@ -498,6 +498,7 @@ export function assertOriginalPage(sourceUrl, verified, { profile = false } = {}
   if (verified !== true) fail(422, "original_page_not_verified", "Abra a página original e confirme que copiou os dados dela antes de registrar.");
   const h = hostOf(sourceUrl);
   if (!h) fail(422, "source_required", "Informe a página original.");
+  if (classifyResult({ host: h, url: sourceUrl }) === "prohibited") fail(422, "prohibited_source", "B2Brazil não é usado como fonte de pesquisa (diretriz da franquia).");
   if (profile ? !(/(^|\.)linkedin\.com$/.test(h) && /\/in\//.test(new URL(sourceUrl).pathname)) : SEARCH_HOSTS.test(h) || classifyResult({ host: h, url: sourceUrl }) !== "company_site")
     fail(422, "not_original_page", profile ? "Informe o endereço do perfil público aberto (linkedin.com/in/…)." : "A fonte precisa ser a página da própria empresa, não o buscador, rede social, diretório ou notícia.");
   return h;

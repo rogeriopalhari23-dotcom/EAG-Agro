@@ -1,4 +1,4 @@
-# Resumo vigente do projeto (atualizado em 28/10/2026)
+# Resumo vigente do projeto (atualizado em 17/11/2026)
 
 **Leia este primeiro.** Este é o retrato atual do projeto e é substituído a cada atualização.
 
@@ -43,7 +43,14 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 - envio pela ponte com os estados A2, A5 e A6 corrigidos e trava de instância sem corrida; ponte 0.3.3, que não foi instalada;
 - identidade do destinatário (A7): parte local exata e domínio sem maiúsculas no Worker, na ponte e no diário. Versões geradas antes da correção ficam bloqueadas (`recipient_unverified`) até nova versão e aprovação (`revisao-2026-10-22/A7-CAIXA-DESTINATARIO-20261028.md`).
 
-**Verificação:** suíte completa `npm run check` com 740 + 2 + 62, sem falhas (29/10, depois da restrição do vínculo por e-mail).
+**Diretrizes da franquia (17/11, só local):**
+- configuração única por produto e mercado (`src/franchise-guidelines.js`): os 13 perfis da tabela de 12/11/2026 e as 11 abas detalhadas recebidas, com mínimos, unidades, países, polos, focos e condições copiados; 01 Açúcar MI e 11 Soja EX só com a linha da tabela;
+- ofertas versionadas e imutáveis, validadas por responsável informado pela EAG, e avaliação de empresa por versão de oferta ou, sem oferta válida, como inteligência de mercado (`src/offers.js`, `src/offer-fit.js`, migração local 0058);
+- seis filtros (compatível, incompatível ou não confirmado), pontuação da franquia com mínimo e máximo, prioridade A/B/C pelo texto do documento, estágio separado, quatro níveis de acesso e quatro funções de decisão;
+- B2Brazil recusado como fonte nova; Irã registrado como veio, com decisão de compliance exigida;
+- só API e relatórios em JSON (`docs/API.md`); nenhuma tela alterada.
+
+**Verificação:** suíte completa `npm run check` com 750 + 2 + 62, sem falhas (17/11, depois das diretrizes da franquia).
 
 ## Ainda não verificado no Worker
 
@@ -91,6 +98,8 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
   - tempo limite cancelando a conexão.
 
 **Abertos:**
+- **Diretrizes da franquia, dados comerciais da EAG:** abas 01 Açúcar MI e 11 Soja EX; ofertas reais (código, fornecedor, região autorizada, pagamento aprovado, crédito, Incoterms, documentos, vigência e responsável); definição de "sobre rodas"; lote mínimo do etanol para exportação; litros do álcool para exportação; lista nominal de compradores excluídos; decisão de compliance sobre o Irã.
+- **Diretrizes no fluxo:** a prospecção automática e as rodadas ainda não recebem a oferta; a avaliação por oferta é registrada à parte, pela API.
 - **Leitura de sites:** conciliação recebida depois do encerramento de 7 dias exige nova execução.
 - **Lote internacional de pessoas:** ainda não acompanha uma leitura pendente pedida por outro fluxo.
 - **Exclusão sem vínculo verificável:** contato cadastrado à mão cuja sugestão só tem e-mail genérico, de outro domínio ou nenhum: a sugestão não é identificada pelo endereço nem pelo nome e continua até exclusão por vínculo explícito ou revisão.

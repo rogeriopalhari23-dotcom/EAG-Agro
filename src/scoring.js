@@ -107,6 +107,43 @@ export function calculatePotential(input, parameters = {}) {
     version: SCORE_VERSION,
   };
 }
+// Pontuação de potencial comercial da franquia (documento EAG R01, Prompt 1, etapa 7), no mesmo formato do potencial
+// acima: mínimo comprovado, máximo possível e cobertura. Só evidência confirmada (com fonte) soma no mínimo; indício,
+// estimativa e o não localizado ficam no intervalo, sem nota parcial inventada; evidência contrária zera o critério.
+// Não substitui filtros, crédito, qualificação nem autorização de contato.
+export const FRANCHISE_WEIGHTS = {
+  productEvidence: 25,
+  geographyLogistics: 20,
+  volumeRecurrence: 15,
+  credibilityStructure: 10,
+  purchasingAccess: 15,
+  currentSignals: 10,
+  supplyTiming: 5,
+};
+export const FRANCHISE_LEVELS = ["confirmed", "indication", "estimate", "not_found", "contrary"];
+export function calculateFranchisePotential(criteria = {}) {
+  let scoreMin = 0, scoreMax = 0, coverage = 0;
+  const components = {};
+  for (const [key, weight] of Object.entries(FRANCHISE_WEIGHTS)) {
+    const c = criteria[key] ?? {};
+    const level = FRANCHISE_LEVELS.includes(c.level) ? c.level : "not_found";
+    // "Confirmado" sem fonte é suposição: conta como indício.
+    const effective = level === "confirmed" && !c.source ? "indication" : level;
+    const min = effective === "confirmed" ? weight : 0;
+    const max = effective === "contrary" ? 0 : weight;
+    if (effective === "confirmed" || effective === "contrary") coverage += weight;
+    scoreMin += min;
+    scoreMax += max;
+    components[key] = {
+      weight, level: effective, min, max, source: c.source ?? null,
+      explanation: effective === "confirmed" ? `confirmado por fonte (${c.source})`
+        : effective === "contrary" ? "evidência contrária registrada"
+        : effective === "not_found" ? "não localizado: fica no intervalo, sem pontos comprovados"
+        : `${effective === "estimate" ? "estimativa" : "indício"}: fica no intervalo, sem pontuação máxima por suposição`,
+    };
+  }
+  return { scoreMin, scoreMax, coverage, components, version: `${SCORE_VERSION}+franquia-1` };
+}
 export function calculateConfidence(input) {
   const points =
     input.market === "national"

@@ -58,6 +58,7 @@ import { geocodeUnitRoute } from "./geocoding.js";
 import { definitionsView } from "./parameter-registry.js";
 import { recalculate, qualify } from "./scores.js";
 import { linkContactProduct } from "./contact-products.js";
+import * as offers from "./offers.js";
 // Não exportar: o workerd trata toda exportação nomeada do módulo principal como entrypoint (falha no wrangler dev).
 const VERSION = "0.3.1-review.2";
 // internalActor: identidade já resolvida, só para chamadas internas (motor da prospecção e cadastro pela rodada); nunca
@@ -187,6 +188,15 @@ async function route(request, env, rid, internalActor = null) {
       );
     }
   }
+  // Diretrizes da franquia, ofertas versionadas e avaliações por oferta (src/offers.js).
+  if (path === "/api/guidelines" && method === "GET") return response(offers.guidelines());
+  const gdr = path.match(/^\/api\/guidelines\/([a-z-]+)\/report$/);
+  if (gdr && method === "GET") return response(await offers.report(env, actor, { guidelineKey: gdr[1] }));
+  if (path === "/api/offers" && method === "GET") return response(await offers.listOffers(env, actor));
+  if (path === "/api/offers" && method === "POST") return response(await offers.createOffer(request, env, actor, rid), 201);
+  if (path === "/api/offer-assessments" && method === "POST") return response(await offers.createAssessment(request, env, actor, rid), 201);
+  const ofr = path.match(/^\/api\/offers\/([0-9a-f-]{36})(?:\/(report))?$/);
+  if (ofr && method === "GET") return response(ofr[2] ? await offers.report(env, actor, { offerId: ofr[1] }) : await offers.getOffer(env, actor, ofr[1]));
   if (path === "/api/catalog" && method === "POST")
     return response(await catalog.createProduct(request, env, actor, rid), 201);
   const cat = path.match(
