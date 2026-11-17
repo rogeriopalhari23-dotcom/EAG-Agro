@@ -1725,6 +1725,7 @@ async function companyNode(id, offset = 0, inDrawer = false) {
   node.append(objectionPanel(id));
   node.append(details("Canais publicados da empresa", channelsPanel(id)));
   node.append(details("Pessoas de compras", peoplePanel(id)));
+  node.append(details("Compatibilidade com ofertas", companyOffersPanel(id)));
   for (const d of data.demands) {
     const scoreBox = el("div", {});
     const box = panel(
@@ -5982,6 +5983,222 @@ function availabilityLists(r, reload) {
 }
 
 // Formulário mínimo. market: "national" | "international" | null (pergunta).
+// ===== Ofertas da EAG e diretrizes da franquia (2026-11-17; src/offers.js). Mesmas telas da prospecção e da empresa:
+// a oferta (versão) escolhida orienta a pesquisa; sem oferta validada a pesquisa é inteligência de mercado. Nada aqui
+// aprova contato, envia ou substitui sanções e demais restrições.
+const OFFER_MODE = { offer_linked: ["Vinculada à oferta", "ok"], market_intelligence: ["Inteligência de mercado", "warn"] };
+const FIT_STATE = { compatible: ["compatível", "ok"], incompatible: ["incompatível", "bad"], not_confirmed: ["não confirmado", "warn"] };
+const FIT_OUTCOME = { compatible: ["compatível", "ok"], investigating: ["em investigação", "warn"], incompatible: ["incompatível com a oferta", "bad"] };
+const FIT_STAGE = { potential_buyer: "Empresa potencialmente compradora", qualified_buyer: "Comprador qualificado", viable_opportunity: "Oportunidade viável (aprovações internas pendentes)" };
+const FIT_FILTER = { product: "Produto", geography: "Geografia", volume: "Volume", payment: "Pagamento", logistics: "Logística", regulation: "Regulamentação" };
+const FIT_CRITERIA = { productEvidence: "Evidência de uso ou comercialização do produto", geographyLogistics: "Adequação geográfica e logística", volumeRecurrence: "Potencial de volume e recorrência", credibilityStructure: "Credibilidade e estrutura", purchasingAccess: "Acesso a compras", currentSignals: "Sinais atuais de demanda", supplyTiming: "Momento do fornecimento" };
+const FIT_ROLE = { technical_user: "Usuário técnico", operational_buyer: "Comprador operacional", purchase_decision_maker: "Decisor de compras", financial_compliance_approver: "Aprovador financeiro/compliance" };
+const UNIT_LABEL = { t: "t", kg: "kg", sc60: "sacas de 60 kg", L: "litros", m3: "m³", container: "contêiner(es)" };
+const qtyText = (q) => (q ? `${Number(q.value).toLocaleString("pt-BR")} ${UNIT_LABEL[q.unit] ?? q.unit}` : null);
+const regionText = (list) => (list ?? []).map((r) => r.label ?? r.code).join(", ");
+const offerLabel = (o) => `${o.code} v${o.version}`;
+// Resumo da oferta: condições informadas, o que falta e a situação de hoje (vencida aparece como vencida).
+function offerSummary(o) {
+  const t = o.terms ?? {}, st = o.status ?? { mode: "market_intelligence", reasons: [], gaps: [] };
+  const lg = t.logistics;
+  const rows = [
+    ["Mercado", t.market === "domestic" ? "Nacional" : t.market === "export" ? "Exportação" : "não informado"],
+    ["Destinos autorizados", regionText(t.authorizedRegions) || "não informados"],
+    ["Destinos excluídos", regionText(t.excludedRegions) || "nenhum informado"],
+    ["Lote mínimo", t.minLot ? [qtyText(t.minLot.quantity), t.minLot.raw ? `("${t.minLot.raw}")` : null].filter(Boolean).join(" ") : "a consultar"],
+    ["Pagamento", t.payment ? (t.payment.status === "approved" ? `aprovado: ${t.payment.terms.join(", ")}` : `a confirmar${t.payment.raw ? ` ("${t.payment.raw}")` : ""}`) : "a confirmar"],
+    ["Prazo/crédito", { not_allowed: "não permitido", allowed_with_approval: "permitido sob aprovação", unknown: "a confirmar" }[t.credit] ?? "a confirmar"],
+    ["Entrega e Incoterms", lg ? (lg.status === "approved" ? [...(lg.modalities ?? []), ...(lg.incoterms ?? [])].join(", ") : `a confirmar${lg.raw ? ` ("${lg.raw}")` : ""}`) : "a confirmar"],
+    ["Vigência", o.valid_until ?? o.validUntil ?? "não informada"],
+    ["Validação", o.validation ? `${fmtDate(o.validation.validated_at)} · responsável ${o.validation.responsible_name ?? "—"}` : "não validada"],
+  ];
+  return el("div", { class: "offer-summary" },
+    el("p", {}, tag(...OFFER_MODE[st.mode]), " ", text("strong", offerLabel(o))),
+    st.reasons?.length ? text("p", `Por que não vincula: ${st.reasons.join("; ")}.`, "form-hint") : null,
+    kv(rows),
+    st.gaps?.length ? text("p", `Falta da EAG: ${st.gaps.join("; ")}.`, "muted") : null,
+  );
+}
+// Diretriz da franquia: o que veio e o que falta (aba ausente aparece como pendente).
+function guidelineSummary(g) {
+  if (!g) return text("p", "Sem diretriz da franquia para este produto e mercado.", "muted");
+  return el("div", { class: "guideline-summary" },
+    text("p", `Diretriz da franquia: ${g.product} — ${g.market === "domestic" ? "mercado interno" : "exportação"} (aba ${g.tab}).`),
+    g.detail === "pending" ? el("div", { class: "callout warn" }, text("p", g.detailNote)) : null,
+    kv([["Mínimo (tabela de 12/11/2026)", g.minimum], ["Pagamento", g.payment ?? "não informado"], ["Perfil de comprador", g.buyerProfile ?? "não informado"], ["Antes da proposta", g.proposalCriteria ?? "não informado"]]),
+  );
+}
+// Seletor de oferta e versão da prospecção, com resumo e os polos da diretriz em ordem de foco.
+function offerPicker({ market, productIds, onPlace }) {
+  const sel = select("Oferta da EAG", "offerId", [["", "Sem oferta — inteligência de mercado"]], "");
+  const info = el("div", { class: "offer-info", "aria-live": "polite" });
+  let offers = [], seq = 0;
+  const render = async () => {
+    const my = ++seq;
+    const ids = productIds(), mk = market();
+    const o = offers.find((x) => x.id === sel.control.value);
+    info.replaceChildren(o ? offerSummary(o) : el("p", {}, tag(...OFFER_MODE.market_intelligence), text("span", " Sem oferta validada: a pesquisa encontra empresas potencialmente compradoras, sem tratá-las como oportunidade atendível.", "muted")));
+    const pid = o?.product_id ?? ids[0];
+    if (!pid) return;
+    const f = await api(`/api/offers/focus?productId=${encodeURIComponent(pid)}&market=${mk}${o ? `&offerId=${o.id}` : ""}`);
+    if (my !== seq) return;
+    info.append(guidelineSummary(f.guideline));
+    const places = (f.places ?? []).filter((p) => p.authorized !== false);
+    if (!places.length) return;
+    const box = el("div", { class: "focus-places" }, text("p", f.note, "form-hint"));
+    for (const fk of ["principal", "complementar"]) {
+      const list = places.filter((p) => p.focus === fk);
+      if (!list.length) continue;
+      box.append(text("p", fk === "principal" ? "Foco principal" : "Foco complementar", "k"), el("div", { class: "chip-row" }, ...list.map((p) =>
+        p.kind === "municipality" && p.ibge && onPlace
+          ? el("button", { type: "button", class: "chip", title: `${p.region} — ${p.buyers}`, onclick: () => onPlace(p) }, `${p.label}/${p.uf}`)
+          : el("span", { class: "chip static", title: `${p.region} — ${p.buyers}${p.note ? ` (${p.note})` : ""}` }, p.kind === "area" ? `${p.label} (área)` : p.label))));
+    }
+    info.append(details(`Polos e países da diretriz (${places.length})`, box));
+  };
+  const refresh = () => safe(async () => {
+    const ids = productIds();
+    offers = ids.length ? (await api(`/api/offers?market=${market()}`)).items.filter((o) => ids.includes(o.product_id)) : [];
+    const keep = sel.control.value;
+    sel.control.replaceChildren(el("option", { value: "" }, "Sem oferta — inteligência de mercado"), ...offers.map((o) => el("option", { value: o.id }, `${offerLabel(o)} — ${OFFER_MODE[o.status.mode][0].toLowerCase()}${o.status.reasons?.length ? ` (${o.status.reasons[0]})` : ""}`)));
+    sel.control.value = offers.some((o) => o.id === keep) ? keep : "";
+    await render();
+  });
+  sel.control.addEventListener("change", () => safe(render));
+  return { node: el("div", { class: "offer-picker" }, sel.node, info), get value() { return sel.control.value; }, refresh };
+}
+
+// Cadastro e validação de ofertas (mesma tela da prospecção). Cadastrar não valida; validar é de gestor ou Administrador.
+const splitList = (v) => String(v ?? "").split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+const regionsFrom = (v, market) => splitList(v).map((x) => (/^\d{7}$/.test(x) ? { kind: "municipality", code: x } : market === "export" ? { kind: "country", code: x.toUpperCase() } : { kind: "uf", code: x.toUpperCase() }));
+function offersPanel(onChange) {
+  const box = panel("Ofertas da EAG", text("p", "Condições informadas e validadas pela EAG. Cada alteração cria nova versão; avaliações e prospecções anteriores continuam na versão que usaram. Sem validação, a oferta só serve para inteligência de mercado.", "muted"));
+  const list = el("div", {});
+  const load = async () => {
+    const d = await api("/api/offers");
+    list.replaceChildren(d.items.length
+      ? el("div", { class: "rows" }, ...d.items.map((o) => el("div", { class: "row offer-row" }, offerSummary(o),
+          approver() && !o.validation && o.status.reasons.length === 1 && /validação/.test(o.status.reasons[0]) ? el("div", { class: "toolbar" }, button(`Validar ${offerLabel(o)}`, () => validateForm(o))) : null)))
+      : text("p", "Nenhuma oferta cadastrada. Sem oferta, as prospecções rodam como inteligência de mercado.", "empty"));
+  };
+  const validateForm = (o) => {
+    const f = makeForm([input("Responsável interno da EAG", "responsibleName"), input("Base da validação (ex.: e-mail do fornecedor de 17/11)", "basis", "textarea")], async (v) => {
+      await api(`/api/offers/${o.id}/validate`, "POST", { confirm: true, responsibleName: v.responsibleName, basis: v.basis });
+      notice(`Oferta ${offerLabel(o)} validada (registro com seu usuário e data).`);
+      await load();
+      onChange?.();
+    }, "Confirmar validação");
+    list.prepend(el("div", { class: "callout" }, text("p", `Validar ${offerLabel(o)}: confirme que estas condições foram validadas pela EAG. A validação fica registrada com seu usuário, papel e data.`), f));
+  };
+  if (writable()) {
+    const fields = [
+      { group: "Oferta", fields: [input("Código da oferta (ex.: EAG-MILHO-001)", "code"), productSelect("productId"), select("Mercado", "market", [["domestic", "Nacional"], ["export", "Exportação"]], "domestic"), input("Vigência", "validUntil", "date", "", false)] },
+      { group: "Destinos", fields: [input("Autorizados (UF, código IBGE ou país ISO-2, separados por vírgula)", "authorized"), input("Excluídos", "excluded", "text", "", false)] },
+      { group: "Volume", fields: [input("Lote mínimo (número)", "minValue", "number", "", false), select("Unidade do lote", "minUnit", [["", "—"], ...Object.entries(UNIT_LABEL)], ""), input("Lote mínimo como informado (texto original)", "minRaw", "text", "", false)] },
+      { group: "Pagamento e entrega", fields: [
+        select("Pagamento", "payStatus", [["pending", "A confirmar"], ["approved", "Aprovado"]], "pending"), input("Condições aprovadas (separadas por vírgula)", "payTerms", "text", "", false), input("Pagamento como informado (ex.: A combinar)", "payRaw", "text", "", false),
+        select("Operações a prazo", "credit", [["unknown", "A confirmar"], ["not_allowed", "Não permitidas"], ["allowed_with_approval", "Permitidas sob aprovação"]], "unknown"),
+        select("Entrega/retirada", "logStatus", [["pending", "A confirmar"], ["approved", "Aprovada"]], "pending"), input("Modalidades aprovadas", "logModes", "text", "", false), input("Incoterms aprovados", "logInco", "text", "", false), input("Entrega como informada (ex.: Sobre rodas)", "logRaw", "text", "", false)] },
+      { group: "Documentos e restrições", collapsed: true, fields: [input("Documentos disponíveis", "documents", "text", "", false), input("Exigências regulatórias", "regulatory", "text", "", false), input("Compradores excluídos (nomes)", "excludedBuyers", "text", "", false)] },
+    ];
+    box.append(details("Cadastrar oferta ou nova versão", makeForm(fields, async (v) => {
+      const num = Number(v.minValue);
+      const o = await api("/api/offers", "POST", {
+        code: v.code, productId: v.productId, market: v.market,
+        authorizedRegions: regionsFrom(v.authorized, v.market), excludedRegions: regionsFrom(v.excluded, v.market),
+        minLot: num > 0 && v.minUnit ? { value: num, unit: v.minUnit, raw: v.minRaw || undefined } : v.minRaw ? { raw: v.minRaw } : undefined,
+        payment: v.payStatus === "approved" ? { status: "approved", terms: splitList(v.payTerms), raw: v.payRaw || undefined } : { status: "pending", raw: v.payRaw || undefined },
+        credit: v.credit,
+        logistics: v.logStatus === "approved" ? { status: "approved", modalities: splitList(v.logModes), incoterms: splitList(v.logInco), raw: v.logRaw || undefined } : { status: "pending", raw: v.logRaw || undefined },
+        documents: splitList(v.documents), regulatoryRequirements: splitList(v.regulatory), excludedBuyers: splitList(v.excludedBuyers), validUntil: v.validUntil || undefined,
+      });
+      notice(`Oferta ${offerLabel(o)} cadastrada. ${approver() ? "Valide-a na lista quando as condições estiverem confirmadas pela EAG." : "A validação é feita por gestor comercial ou Administrador."}`);
+      await load();
+      onChange?.();
+    }, "Cadastrar versão")));
+  }
+  box.append(list);
+  safe(load);
+  return box;
+}
+
+// Compatibilidade das empresas da prospecção com a oferta guardada nela (ou inteligência de mercado).
+const unitText = (u) => (u ? `${[u.municipality, u.uf].filter(Boolean).join("/") || u.country} · ${{ receiving: "recebimento", consumer: "consumidora", headquarters: "matriz" }[u.role] ?? "papel a confirmar"}` : "não identificada");
+function jobFitPanel(j) {
+  const f = j.fit;
+  if (!f) return null;
+  const o = f.offer;
+  const box = panel(`Compatibilidade com a oferta (${f.items.length})`,
+    o ? el("p", {}, tag(...OFFER_MODE[o.status.mode]), " ", text("strong", `Oferta ${o.code} v${o.version}`), o.status.reasons?.length ? text("span", ` — situação hoje: ${o.status.reasons.join("; ")}.`, "muted") : null)
+      : el("p", {}, tag(...OFFER_MODE.market_intelligence), text("span", " Sem oferta validada nesta prospecção: resultados são inteligência de mercado.", "muted")),
+    j.input?.modeReasons?.length ? text("p", `Na criação: ${j.input.modeReasons.join("; ")}.`, "form-hint") : null,
+    text("p", f.note, "muted"));
+  if (!f.items.length) return (box.append(text("p", "Nenhuma empresa avaliada ainda (a avaliação acontece no relatório da prospecção).", "empty")), box);
+  box.append(el("div", { class: "table-wrap" }, el("table", { class: "trade fit-table" },
+    el("thead", {}, el("tr", {}, ...["Empresa", "Unidade", "Compatibilidade", "Prioridade", "Estágio", "Próximo passo"].map((c) => el("th", { scope: "col" }, c)))),
+    el("tbody", {}, ...f.items.map((x) => el("tr", {},
+      el("td", { "data-label": "Empresa" }, el("button", { type: "button", class: "link-btn", onclick: () => showCompany(x.companyId) }, x.name)),
+      el("td", { "data-label": "Unidade" }, unitText(x.unit)), el("td", { "data-label": "Compatibilidade" }, tag(...FIT_OUTCOME[x.outcome])), el("td", { "data-label": "Prioridade" }, x.priority), el("td", { "data-label": "Estágio" }, FIT_STAGE[x.stage] ?? x.stage), el("td", { "data-label": "Próximo passo" }, x.nextStep)))))));
+  for (const x of f.items) box.append(lazyDetails(`Fundamentos e fontes — ${x.name}`, () => fitDetail(j, x)));
+  return box;
+}
+function fitDetail(j, x) {
+  const d = el("div", { class: "fit-detail" });
+  d.append(text("h3", "Filtros"), el("ul", { class: "coverage-list" }, ...Object.entries(x.filtersDetail).map(([k, v]) => el("li", {}, tag(...FIT_STATE[v.state]), text("span", FIT_FILTER[k]), text("small", v.reason)))));
+  if (x.exclusion) d.append(text("p", x.exclusion, "error"));
+  const src = (k) => x.criteria?.[k]?.source;
+  d.append(text("h3", `Pontuação: ${x.score.min}–${x.score.max} de 100`), text("p", "Só evidência registrada da própria empresa para esta commodity soma pontos; o resto fica no intervalo. A pontuação não substitui filtros, crédito nem qualificação.", "muted"),
+    el("ul", { class: "plain-list compact-list" }, ...Object.entries(x.scoreDetail).map(([k, v]) => text("li", `${FIT_CRITERIA[k]} (${v.weight}): ${v.min}–${v.max} — ${v.explanation}${src(k) && v.level !== "confirmed" ? ` · fonte: ${src(k)}` : ""}`))));
+  if (x.facts?.product?.source) d.append(text("p", `Produto: ${x.facts.product.status === "confirmed" ? "confirmado" : "indício"} — fonte: ${x.facts.product.source}${x.facts.product.note ? ` (${x.facts.product.note})` : ""}.`, "muted"));
+  d.append(text("p", `Prioridade ${x.priority}: ${x.priorityReason}. Acesso: ${x.access}. Contato encontrado não autoriza envio.`));
+  const roles = Object.entries(x.decisionPath ?? {}).map(([k, v]) => `${FIT_ROLE[k]}: ${v.state === "identified" ? "identificado" : v.state === "title_only" ? "só cargo (não confirma)" : "desconhecido"}`);
+  if (roles.length) d.append(text("p", `Caminho de decisão — ${roles.join("; ")}.`, "muted"));
+  if (x.missing?.length) d.append(text("p", `Qualificação comercial a confirmar: ${x.missing.join(", ")}.`, "muted"));
+  d.append(text("small", `Avaliada em ${fmtDate(x.assessedAt)}${x.modeAtAssessment === "offer_linked" ? "" : " como inteligência de mercado"}.`));
+  if (writable()) {
+    if (x.unit?.unitId && x.unit.role !== "receiving")
+      d.append(details("Confirmar unidade de recebimento", makeForm([input("Fonte que indica a unidade de recebimento", "source")], async (v) => {
+        await api(`/api/companies/${x.companyId}/units/${x.unit.unitId}/receiving`, "POST", { source: v.source });
+        await api("/api/offer-assessments", "POST", { jobId: j.id, companyId: x.companyId });
+        notice("Unidade de recebimento registrada e empresa reavaliada com a versão desta prospecção.");
+        await showJob(j.id);
+      }, "Registrar")));
+    d.append(details("Registrar informação confirmada do comprador", factForm(j, x)));
+  }
+  return d;
+}
+function factForm(j, x) {
+  const fields = [
+    select("Informação", "kind", [["volume", "Volume por operação"], ["payment", "Exigência de pagamento"], ["logistics", "Modalidade de entrega exigida"], ["regulatory", "Verificação regulatória"]], "volume"),
+    select("Situação", "status", [["confirmed", "Confirmado"], ["estimate", "Estimativa"], ["incompatible", "Incompatível"], ["verified", "Verificado sem impedimento"], ["impediment", "Impedimento"], ["check_failed", "Consulta falhou"]], "confirmed"),
+    input("Quantidade (volume)", "value", "number", "", false), select("Unidade", "unit", [["", "—"], ...Object.entries(UNIT_LABEL)], ""),
+    input("Exigência ou modalidade (ex.: crédito, retirada na origem)", "requires", "text", "", false),
+    input("Fonte (conversa, documento, registro oficial)", "source"), input("Data da verificação", "checkedAt", "date", "", false),
+  ];
+  return makeForm(fields, async (v) => {
+    const f = { status: v.status, source: v.source, ...(v.checkedAt ? { checkedAt: v.checkedAt } : {}) };
+    if (v.kind === "volume" && Number(v.value) > 0 && v.unit) f.perOperation = { value: Number(v.value), unit: v.unit };
+    if (v.requires) {
+      if (v.kind === "payment") f[/cr[eé]dito|prazo/i.test(v.requires) ? "requires" : "term"] = /cr[eé]dito|prazo/i.test(v.requires) ? "credit" : v.requires;
+      else f.requires = v.requires;
+    }
+    await api("/api/offer-assessments", "POST", { jobId: j.id, companyId: x.companyId, facts: { [v.kind]: f } });
+    notice("Informação registrada; empresa reavaliada com a versão desta prospecção.");
+    await showJob(j.id);
+  }, "Registrar e reavaliar");
+}
+// Empresa: última avaliação em cada oferta e diretriz (a mesma empresa serve a várias ofertas, cada uma com a sua).
+function companyOffersPanel(id) {
+  const box = el("div", {}, text("p", "Carregando…", "muted"));
+  safe(async () => {
+    const d = await api(`/api/companies/${id}/offer-assessments`);
+    box.replaceChildren(d.items.length
+      ? el("ul", { class: "coverage-list" }, ...d.items.map((a) => el("li", {}, tag(...FIT_OUTCOME[a.outcome]), text("span", `${a.offer ? `${a.offer.code} v${a.offer.version}` : `Diretriz ${a.guidelineKey} (inteligência de mercado)`} · prioridade ${a.priority} · ${FIT_STAGE[a.stage]}`), text("small", `${a.nextStep} (${fmtDate(a.assessedAt)})`))))
+      : text("p", "Nenhuma avaliação por oferta ainda.", "empty"));
+  });
+  return box;
+}
+
 function prospectStart(fixedMarket = null) {
   const commodities = catalogCommodities();
   const box = el("section", { class: "panel prospect-start" }, text("h2", "Iniciar prospecção"));
@@ -6020,6 +6237,13 @@ function prospectStart(fixedMarket = null) {
   region.control.addEventListener("change", () => city.clear());
   city.onChange(() => coverage());
   const natBox = el("div", { class: "form-grid" }, region.node, city.node, radius.node);
+  // Oferta da EAG (versão) ou inteligência de mercado; polos da diretriz preenchem estado e cidade.
+  const offer = offerPicker({
+    market: () => market,
+    productIds: () => (productId ? [productId] : (commodities.find((x) => x.code === code)?.products ?? []).map((p) => p.id)),
+    onPlace: (p) => { if (market !== "national") return; region.control.value = p.uf; city.clear(); city.set({ id: p.ibge, label: p.label, uf: p.uf }, false); },
+  });
+  state.offerPickerRefresh = offer.refresh;
   // Internacional: país (todos os países da base; a cobertura das fontes aparece abaixo, sem esconder país).
   // Internacional: todos os destinos com evidência oficial de comércio da commodity com o Brasil (mesma regra do servidor
   // e da pesquisa automática); empresas identificadas só ordenam e aparecem como indicação. Sem dados, nunca a lista
@@ -6183,6 +6407,7 @@ function prospectStart(fixedMarket = null) {
   let covSeq = 0;
   // Cobertura da pesquisa para a escolha atual: o que cada fonte cobre, o que fica pendente. Não esconde país nem produto.
   const coverage = () => {
+    offer.refresh();
     const seq = ++covSeq;
     // A informação da escolha anterior sai na hora; a resposta atrasada de outra escolha é descartada.
     cov.replaceChildren();
@@ -6230,7 +6455,7 @@ function prospectStart(fixedMarket = null) {
   };
   safe(renderCtx);
   const submit = el("button", { type: "submit", class: "primary" }, "Iniciar prospecção");
-  form.append(startBox, el("div", { class: "form-grid" }, comm.node, prodBox, marketSel?.node ?? null), natBox, intlBox, cov, ctxLine, error, el("div", { class: "toolbar" }, submit));
+  form.append(startBox, el("div", { class: "form-grid" }, comm.node, prodBox, marketSel?.node ?? null), natBox, intlBox, offer.node, cov, ctxLine, error, el("div", { class: "toolbar" }, submit));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     safe(async () => {
@@ -6239,7 +6464,7 @@ function prospectStart(fixedMarket = null) {
       await comm.resolve();
       if (!code) return fail("Escolha a commodity na lista.");
       if (!productId && market === "national") return fail("Escolha o produto.");
-      const body = { market, productId };
+      const body = { market, productId, ...(offer.value ? { offerId: offer.value } : {}) };
       if (market === "national") {
         if (!region.control.value) return fail("Escolha o estado.");
         const c = await city.resolve();
@@ -6332,6 +6557,8 @@ async function showJob(id) {
     el("div", { class: "next" }, el("p", {}, text("strong", "Próxima ação: "), j.decision ? (j.decision.action ? `${j.decision.action.label} (${j.decision.category === "technical" ? "pendência técnica" : j.decision.category === "rule" ? "ação de uma pessoa pela regra vigente" : j.decision.category === "product" ? "característica do produto" : "decisão"}; detalhes abaixo).` : j.decision.message) : s ? s.nextAction : jobActive(j) ? "Aguardar: a prospecção avança sozinha." : "—"), jobProgress(j)),
   );
   node.append(head);
+  const fitBox = jobFitPanel(j);
+  if (fitBox) node.append(fitBox);
   if (s?.technical) {
     const box = el("div", { class: "callout warn" }, text("p", s.technical.note), details("O que não foi lido", el("ul", { class: "plain-list compact-list" }, ...s.technical.parts.map((x) => text("li", x)))));
     node.append(box);
@@ -6504,7 +6731,7 @@ function coverageGaps(box, cov) {
 }
 async function prospectHub(title, subtitle, market, manual, manualTitle) {
   const node = section(title, subtitle);
-  node.append(autoSearchBar(market), prospectStart(market), await prospectList(market));
+  node.append(autoSearchBar(market), prospectStart(market), details("Ofertas da EAG (cadastro e validação)", offersPanel(() => state.offerPickerRefresh?.())), await prospectList(market));
   if (manual) {
     const m = await manual();
     m.querySelector(":scope > .page-head")?.remove();

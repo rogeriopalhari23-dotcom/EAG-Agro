@@ -4615,3 +4615,12 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Testes:** `tests/diretrizes-ofertas.test.mjs` (10): perfis e abas pendentes, países e municípios contra os cadastros, condições sem propagação, unidades e equivalência só do óleo, filtros com desconhecido pendente, matriz × unidade, duas ofertas do milho com regiões e pagamentos diferentes, versão nova sem perda do histórico, oferta vencida ou incompleta como inteligência, pontuação alta sem liberação, Irã, B2Brazil.
 - **Suíte:** `npm run check` com 750 + 2 + 62, sem falhas.
 - Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.
+
+## 2026-11-17 — Oferta no fluxo da prospecção e nas telas (só local)
+
+- **Conferência pedida:** as duas regras divergiam e foram corrigidas: (1) a validação era o nome digitado no cadastro; agora é ação de gestor ou Administrador, com usuário, papel e data (0059); (2) qualquer fonte confirmava ponto; agora só evidência válida da empresa e da commodity.
+- **Fluxo:** oferta e versão na criação da prospecção, destino conferido antes das consultas, versão em `input_json` e na rodada; avaliação no relatório (nacional e internacional) e na leitura tardia de site, com a versão guardada; grava só o que muda.
+- **Telas:** Radar Nacional/Internacional (seletor, resumo, polos, cadastro e validação), prospecção (compatibilidade, fundamentos, unidade, informação confirmada) e empresa. Prévia local com dados fictícios: computador (Chrome) e 390 px (Edge headless pelo Playwright de QA): sem transbordo, alvos ≥ 44 px, sem erro no console.
+- **Testes:** `tests/diretrizes-fluxo.test.mjs` (3) e `tests/diretrizes-ofertas.test.mjs` (10). Medido: destino não autorizado recusado sem consulta externa; mesma quantidade de consultas externas com e sem oferta; relatório refeito sem nova gravação nem auditoria.
+- **Suíte:** `npm run check` com 753 + 2 + 62, sem falhas.
+- Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.

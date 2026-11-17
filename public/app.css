@@ -3030,3 +3030,88 @@ details.complementary > summary {
   max-width: 100%;
   white-space: normal;
 }
+
+/* Ofertas da EAG e diretrizes da franquia (2026-11-17) */
+.offer-info,
+.offer-summary,
+.guideline-summary {
+  display: grid;
+  gap: 8px;
+}
+.offer-picker {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.focus-places .k {
+  margin: 10px 0 4px;
+  font-size: var(--type-sm);
+  color: var(--muted);
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--text-2);
+  font-size: var(--type-sm);
+}
+.chip.static {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+}
+.offer-row {
+  display: grid;
+  gap: 8px;
+}
+.fit-table td {
+  vertical-align: top;
+}
+.fit-detail {
+  display: grid;
+  gap: 8px;
+}
+.fit-detail h3 {
+  margin: 8px 0 0;
+  font-size: var(--type-sm);
+}
+
+/* Celular: cada empresa vira um cartão com o rótulo de cada coluna (sem rolagem lateral para ver o próximo passo). */
+@media (max-width: 640px) {
+  .fit-table thead {
+    display: none;
+  }
+  .fit-table,
+  .fit-table tbody,
+  .fit-table tr,
+  .fit-table td {
+    display: block;
+    width: 100%;
+  }
+  .fit-table tr {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .fit-table td {
+    padding: 4px 12px;
+    border: 0;
+    text-align: left;
+  }
+  .fit-table td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--type-xs);
+    color: var(--muted);
+  }
+}
+.fit-table .link-btn {
+  min-height: 44px;
+  text-align: left;
+}

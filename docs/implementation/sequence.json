@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-11-17T13:58:12.287Z",
+  "updatedAt": "2026-11-17T17:30:03.683Z",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -1029,7 +1029,7 @@
     {
       "id": "DIRETRIZES-FRANQUIA-20261117",
       "title": "Diretrizes comerciais da franquia por produto e mercado, ofertas versionadas e avaliação por oferta",
-      "status": "partial",
+      "status": "implemented",
       "dependsOn": [
         "REVISAO-BRAVE-INDEPENDENTE-20261023"
       ],
@@ -1039,12 +1039,14 @@
         "src/franchise-guidelines.js",
         "src/offer-fit.js",
         "src/offers.js",
-        "migrations/0058_ofertas_diretrizes.sql"
+        "migrations/0058_ofertas_diretrizes.sql",
+        "migrations/0059_validacao_oferta_e_prospeccao.sql",
+        "src/prospect/engine.js"
       ],
       "acceptance": "13 perfis com mínimos, unidades, regiões e focos copiados; abas ausentes pendentes; oferta versionada e validada pela EAG; seis filtros sem reprovar desconhecido; pontuação, prioridade, estágio e acesso separados; nada libera contato.",
-      "validation": "tests/diretrizes-ofertas.test.mjs; npm run check",
+      "validation": "tests/diretrizes-ofertas.test.mjs; tests/diretrizes-fluxo.test.mjs; npm run check; conferência das telas na prévia local (computador e 390 px)",
       "evidence": "docs/implementation/EVIDENCIAS.md",
-      "blockedBy": "Dados comerciais da EAG: abas 01 Açúcar MI e 11 Soja EX, ofertas reais validadas, definição de \"sobre rodas\", mínimo do etanol para exportação, litros do álcool para exportação, exclusões nominais e decisão de compliance sobre o Irã. Integração da oferta à prospecção automática e às rodadas, e tela, não feitas.",
+      "blockedBy": "Dados comerciais da EAG (externos ao código): abas 01 Açúcar MI e 11 Soja EX, ofertas reais validadas, definição de \"sobre rodas\", mínimo do etanol para exportação, litros do álcool para exportação, exclusões nominais e decisão de compliance sobre o Irã. Exploração automática em segundo plano segue como inteligência de mercado.",
       "verification": [
         {
           "commit": "(este commit)",
@@ -1058,6 +1060,20 @@
           "pending": [
             "nenhuma tela alterada; roteiro de navegador não aplicável",
             "migração 0058 só local"
+          ]
+        },
+        {
+          "commit": "(este commit)",
+          "executedAt": "2026-11-17",
+          "environment": "árvore local, Node 24.15.0, D1/SQLite locais, mundo simulado e SMTP simulado; prévia local no Chrome (computador) e no Edge headless em 390 px",
+          "tests": [
+            "tests/diretrizes-fluxo.test.mjs: 3/3",
+            "tests/diretrizes-ofertas.test.mjs: 10/10",
+            "npm run check: 753/753, workerd + D1 2/2, ponte 62/62, saída 0"
+          ],
+          "result": "sem falhas",
+          "pending": [
+            "migrações 0058 e 0059 só locais"
           ]
         }
       ]
