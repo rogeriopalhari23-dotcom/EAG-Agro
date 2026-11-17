@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "0.3.1-review.2",
-  "updatedAt": "2026-10-28T20:33:55.327Z",
+  "updatedAt": "2026-11-17T13:05:23.509Z",
   "scope": "42 tarefas: 12 fundação, 18 nacional, 12 internacional rev. 2",
   "instructions": "implemented comprova código local, não liberação externa. Atualizar somente com evidências; npm run next não executa ações.",
   "tasks": [
@@ -1004,7 +1004,27 @@
       "validation": "tests/revisao-brave-20261023.test.mjs; tests/ui-web-permissions.mjs; npm run check; tests/rodada-cobertura.test.mjs; tests/brave-limites-contexto.test.mjs; tests/ui-rodada-cobertura.mjs; tests/identidade-consumo-e-cobertura.test.mjs; tests/ui-radar-identidade.mjs",
       "evidence": "docs/implementation/EVIDENCIAS.md",
       "blockedBy": "Pendências externas, fora do escopo técnico testado: direito de armazenamento do plano Brave não confirmado (inclusive do domínio), cadastro web bloqueado por padrão no modo real; orçamento entre máquinas sem coordenação; avaliação comercial real.",
-      "next": "Estado vigente: docs/implementation/RESUMO-VIGENTE.md (histórico em EVIDENCIAS.md). Revisão do pacote 823262c: D1, D2 e C1 corrigidos localmente (REVISAO-PACOTE-823262c.md); o pacote 823262c antecede essas correções. Antes de publicar o Worker: contagem só de leitura em scripts/conferencia-envio-publicacao.sql. Leitura de sites não ativada (LEITOR-SITES-20261028.md §8). Pendências separadas: retomada após 7 dias, lote internacional sem acompanhar leitura pendente, domínio-pai/subdomínio, nome em oposição empresarial, registros reais não conferidos e externas."
+      "next": "Estado vigente: docs/implementation/RESUMO-VIGENTE.md (histórico em EVIDENCIAS.md). Revisão do pacote 823262c: D1, D2 e C1 corrigidos localmente (REVISAO-PACOTE-823262c.md); restrição do vínculo por e-mail ao escopo pessoal em 376cd4b, verificada em 17/11 (campo verification); o pacote 8405abb antecede essa restrição. Antes de publicar o Worker: contagem só de leitura em scripts/conferencia-envio-publicacao.sql. Leitura de sites não ativada (LEITOR-SITES-20261028.md §8). Pendências separadas: retomada após 7 dias, lote internacional sem acompanhar leitura pendente, domínio-pai/subdomínio, nome em oposição empresarial, registros reais não conferidos e externas.",
+      "verification": [
+        {
+          "commit": "376cd4b",
+          "subject": "Exclusão: vínculo só por e-mail exige email_scope=personal; vínculo explícito por contact_id mantido",
+          "executedAt": "2026-11-17 (suíte encerrada 12:51:38Z; ponte 12:53:38Z)",
+          "environment": "git worktree temporário no commit 376cd4b, fora da árvore de trabalho; Node 24.15.0; D1/SQLite locais e SMTP simulado; sem produção",
+          "tests": [
+            "node --test tests/exclusao-evidencias.test.mjs em 376cd4b: 5/5, inclusive D1/D2 e o teste novo (e-mail genérico compartilhado, outro domínio sem escopo, vínculo explícito)",
+            "contraprova: o mesmo arquivo de teste sobre o código de 8405abb: 4/5; o teste novo falha (2 sugestões associadas pelo endereço, esperado 0)",
+            "npm run check em 376cd4b: 740/740 e workerd + D1 2/2, saída 0 (a etapa da ponte foi pulada por falta de bridge/node_modules no worktree)",
+            "bridge/test/*.test.mjs em 376cd4b, à parte: 62/62"
+          ],
+          "result": "740 + 2 + 62 sem falhas, a mesma contagem da mensagem do commit, que antes não tinha registro de execução",
+          "pending": [
+            "roteiros de navegador não executados (mudança sem interface)",
+            "código não publicado; último estado conhecido da produção: Worker 719b444, conferido em 22/10 (não consultado nesta verificação)",
+            "o pacote 8405abb antecede esta correção; nenhum ZIP novo gerado"
+          ]
+        }
+      ]
     }
   ]
 }
