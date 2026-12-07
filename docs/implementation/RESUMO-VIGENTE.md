@@ -115,6 +115,6 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 ## Próxima ação
 
-Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). A produção e as migrações pendentes foram conferidas em 07/12 (EVIDENCIAS.md); a branch `revisao-independente-8d6b889` ainda não tem cópia no GitHub. Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
+Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). A produção e as migrações pendentes foram conferidas em 07/12 (EVIDENCIAS.md); a branch `revisao-independente-8d6b889` tem cópia no GitHub desde 07/12 (`origin/revisao-independente-8d6b889`, sem CI nem deploy). Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
 
 O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `8405abb` antecede a restrição do vínculo por e-mail: nenhum ZIP novo foi gerado.
