@@ -4634,3 +4634,15 @@ Autorizada por instrução escrita de 22/10, com a correção da seleção antes
 - **Esforço medido (mesma área e oferta):** coleta externa na 1ª execução: mapa 1, site 21, Receita 3; na reexecução: mapa 1, site 15, Receita 0 (cache). As leituras de site da reexecução são da conciliação já existente, não da avaliação. Gravações de avaliação: 4 na 1ª (uma por empresa, com auditoria); 0 na reexecução e 0 ao refazer o relatório (conteúdo igual). Necessárias e esperadas: 1 linha + auditoria por versão de oferta, 1 + auditoria por validação, 1 + auditoria por avaliação nova ou alterada (inclusive cada registro feito por uma pessoa). A avaliação não faz consulta externa (mesma coleta com e sem oferta).
 - **Suíte:** `npm run check` com 755 + 2 + 62, sem falhas.
 - Nenhuma publicação, produção, migração remota, ponte, Brave, consulta paga, contato, SMTP real ou ZIP.
+
+## 2026-12-07 — Conferência da produção e do banco remoto (só leitura, autorizada por Rogério)
+
+- **Motivo:** o último estado conhecido da produção era de 22/10; antes de qualquer decisão de publicação, confirmar a versão ativa e as migrações pendentes.
+- **Consultas** (por volta de 15:45 UTC, no terminal do Rogério com o login do wrangler 4.136.3; nenhuma gravação):
+  - `npx wrangler deployments list --name eag-compass-production`: última implantação em 2026-10-22T16:04:37Z, versão **`12e3c465-d34b-4e84-aacd-3a64df51eb38` com 100% do tráfego**; nenhuma implantação posterior. As anteriores (`a9ee20eb`, `a74acf8e`, `4933fc92`, `5c993fec`, `23b985fd`…) seguem a ordem já registrada neste arquivo.
+  - `npx wrangler d1 migrations list eag_compass --remote --config C:\Users\Roger\eag-compass\wrangler.jsonc`: pendentes **exatamente 0050 a 0059** (dez migrações); 0049 e anteriores aplicadas.
+- **Resultado:** os registros de 22/10 se confirmam: produção no código `719b444` (versão `12e3c465`), banco até a 0049.
+- **Divergência registrada:** `revisao-2026-10-22/LEITOR-SITES-20261028.md` §8 e o resumo vigente citavam as migrações 0050–0057; publicar o código atual (`a23f1b4`) exige 0050–0059 (0058 e 0059 vêm das diretrizes da franquia).
+- **Não conferido nesta consulta:** aplicação do Access do leitor, secrets `SITE_READER_*`, executor instalado e estado da ponte de e-mail.
+- **Observação:** o wrangler desta sessão de agente não usou o login do terminal (pede `CLOUDFLARE_API_TOKEN` em modo não interativo); as consultas rodaram no terminal interativo. O wrangler do projeto é 4.153.0; publicação deve usar `npm run deploy`.
+- Nenhuma publicação, migração, alteração na Cloudflare, ponte, Brave, contato ou SMTP real.

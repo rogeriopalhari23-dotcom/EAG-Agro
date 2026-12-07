@@ -1,11 +1,11 @@
-# Resumo vigente do projeto (atualizado em 17/11/2026)
+# Resumo vigente do projeto (atualizado em 07/12/2026)
 
 **Leia este primeiro.** Este é o retrato atual do projeto e é substituído a cada atualização.
 
 O histórico fica em `EVIDENCIAS.md`. O detalhe técnico fica nos documentos citados.
 
 - **Ramo:** `revisao-independente-8d6b889`.
-- **Produção:** `719b444`, sem mudanças desde então.
+- **Produção:** `719b444` (Worker `12e3c465`, 100%, implantado em 22/10), conferida em 07/12/2026 por consulta só de leitura; banco remoto até a 0049, pendentes exatamente 0050–0059.
 - **Nada foi publicado.**
 
 ## Finalidade
@@ -69,7 +69,7 @@ Isso funciona na prévia local e, pelo executor do computador da ponte, no modo 
 1. Aplicação no Access só de `/api/site-reader/*`, com o token de serviço do leitor.
 2. Secrets do leitor no Worker: `SITE_READER_HMAC_KEY`, `SITE_READER_ACCESS_CLIENT_ID` e `SITE_READER_ACCESS_AUD`.
 3. Executor instalado no computador da ponte como tarefa própria, desligada até a transição, sem tocar na ponte.
-4. Backup do D1 e migrações 0050–0057.
+4. Backup do D1 e migrações 0050–0059 (o §8 do roteiro cita 0050–0057; 0058 e 0059, das diretrizes, também são exigidas pelo código atual).
 5. Publicação já com `SITE_READER="remote"`, seguida da conferência.
 
 A sequência completa, com detecção de falha e reversão do código sem restaurar o banco, está em `LEITOR-SITES-20261028.md` §8.
@@ -115,6 +115,6 @@ A ponte 0.3.3 depende de outra ordem: primeiro o Worker, depois a ponte (`FLUXO-
 
 ## Próxima ação
 
-Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
+Decidir se e quando ativar a leitura de sites (§8 de `LEITOR-SITES-20261028.md`). A produção e as migrações pendentes foram conferidas em 07/12 (EVIDENCIAS.md); a branch `revisao-independente-8d6b889` ainda não tem cópia no GitHub. Não há inconclusivo de código aberto. As melhorias locais separadas, se decididas, são a retomada após 7 dias, o lote internacional e a regra de domínio-pai ou subdomínio, cada uma à parte.
 
 O fluxo não está integralmente resolvido enquanto as pendências acima existirem. O pacote `8405abb` antecede a restrição do vínculo por e-mail: nenhum ZIP novo foi gerado.
