@@ -152,7 +152,7 @@ Linhas lidas, que o D1 também cobra, não foram medidas.
 4. Backup do D1 remoto (exportação), registrado com data.
 
 **Transição (uma janela só, com o executor pronto):**
-5. Aplicar as migrações 0050–0057, só acréscimos, nessa ordem.
+5. Depois de confirmar o backup do D1 remoto, consultar quais migrações estão pendentes. Aplicar somente as pendentes entre 0050 e 0059, em ordem numérica, e confirmar o resultado antes de publicar o Worker. As migrações 0056 e 0057 dão suporte à leitura remota de sites. As migrações 0058 e 0059 dão suporte às ofertas e à validação no fluxo de prospecção.
 6. Publicar o Worker **já com `SITE_READER="remote"`**. Não há intervalo com os leitores desligados: o código novo nasce pedindo ao executor.
 7. Ligar a tarefa do executor e rodar `node scripts/site-reader.mjs --once`.
 
